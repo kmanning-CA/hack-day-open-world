@@ -3,6 +3,10 @@ extends Node3D
 const CHUNK_SIZE := 32
 const HEIGHT_SCALE := 8.0
 const SERVER_URL := "ws://127.0.0.1:8080/ws"
+const CAMERA_DISTANCE := 9.487
+const CAMERA_MOUSE_SENSITIVITY := 0.003
+const CAMERA_MIN_PITCH := deg_to_rad(-70.0)
+const CAMERA_MAX_PITCH := deg_to_rad(75.0)
 
 var socket := WebSocketPeer.new()
 var connected := false
@@ -14,8 +18,11 @@ var chunk_nodes := {}
 var entity_nodes := {}
 var player_position := Vector3.ZERO
 var last_input := Vector2.ZERO
+var last_running := false
 var input_sent := false
 var request_timer := 0.0
+var camera_yaw := 0.0
+var camera_pitch := deg_to_rad(18.435)
 
 var terrain_root: Node3D
 var entities_root: Node3D
@@ -28,6 +35,7 @@ var dialogue_options: VBoxContainer
 
 
 func _ready() -> void:
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_build_scene()
 	var error := socket.connect_to_url(SERVER_URL)
 	if error != OK:
@@ -62,13 +70,33 @@ func _process(delta: float) -> void:
 		elif player_id == "":
 			status_label.text = "Could not connect. Start the server and restart the viewer."
 	_update_entities_height()
-	camera.position = player_position + Vector3(0, 3.5, 7.0)
-	camera.look_at(player_position + Vector3(0, 0.5, -2.0), Vector3.UP)
+	_update_camera()
 
 
-func _unhandled_key_input(event: InputEvent) -> void:
-	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_E and connected:
-		_send({"t": "interact", "id": "wanderer"})
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode == KEY_E and connected:
+			_send({"t": "interact", "id": "wanderer"})
+		elif event.keycode == KEY_ESCAPE:
+			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+			get_viewport().set_input_as_handled()
+		return
+	if dialogue_panel.visible:
+		return
+	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	elif event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		camera_yaw -= event.relative.x * CAMERA_MOUSE_SENSITIVITY
+		camera_pitch = clampf(camera_pitch - event.relative.y * CAMERA_MOUSE_SENSITIVITY, CAMERA_MIN_PITCH, CAMERA_MAX_PITCH)
+		get_viewport().set_input_as_handled()
+
+
+func _update_camera() -> void:
+	var target := player_position + Vector3(0, 0.5, -2.0)
+	var horizontal_distance := cos(camera_pitch) * CAMERA_DISTANCE
+	var offset := Vector3(sin(camera_yaw) * horizontal_distance, sin(camera_pitch) * CAMERA_DISTANCE, cos(camera_yaw) * horizontal_distance)
+	camera.position = target + offset
+	camera.look_at(target, Vector3.UP)
 
 
 func _send(message: Dictionary) -> void:
@@ -77,14 +105,21 @@ func _send(message: Dictionary) -> void:
 
 
 func _send_input() -> void:
-	var direction := Vector2.ZERO
+	var local_direction := Vector2.ZERO
+	var running := false
 	if not dialogue_panel.visible:
-		direction.x = float(Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT)) - float(Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT))
-		direction.y = float(Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN)) - float(Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP))
-		direction = direction.limit_length(1.0)
-	if not input_sent or direction != last_input:
-		_send({"t": "input", "x": direction.x, "z": direction.y})
+		local_direction.x = float(Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT)) - float(Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT))
+		local_direction.y = float(Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN)) - float(Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP))
+		local_direction = local_direction.limit_length(1.0)
+		running = Input.is_key_pressed(KEY_SHIFT)
+	var direction := Vector2(
+		cos(camera_yaw) * local_direction.x + sin(camera_yaw) * local_direction.y,
+		-sin(camera_yaw) * local_direction.x + cos(camera_yaw) * local_direction.y
+	)
+	if not input_sent or direction != last_input or running != last_running:
+		_send({"t": "input", "x": direction.x, "z": direction.y, "run": running})
 		last_input = direction
+		last_running = running
 		input_sent = true
 
 
@@ -92,7 +127,7 @@ func _handle_message(message: Dictionary) -> void:
 	match message.get("t", ""):
 		"welcome":
 			player_id = str(message.get("id", ""))
-			status_label.text = "WASD / arrows: move   •   E: talk to the Wanderer"
+			status_label.text = "WASD / arrows: move   |   E: talk   |   Click: capture mouse   |   Esc: release"
 			_store_chunk(message.get("chunk", {}))
 		"chunk":
 			_store_chunk(message)
@@ -231,6 +266,7 @@ func _update_entities_height() -> void:
 
 
 func _show_dialogue(message: Dictionary) -> void:
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	dialogue_title.text = str(message.get("speaker", ""))
 	dialogue_text.text = str(message.get("text", ""))
 	for child in dialogue_options.get_children():
@@ -273,9 +309,11 @@ func _build_scene() -> void:
 	add_child(canvas)
 	var hud := Control.new()
 	hud.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	canvas.add_child(hud)
 	status_label = Label.new()
 	status_label.position = Vector2(20, 18)
+	status_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	status_label.add_theme_font_size_override("font_size", 18)
 	status_label.add_theme_color_override("font_color", Color.WHITE)
 	status_label.add_theme_color_override("font_shadow_color", Color.BLACK)

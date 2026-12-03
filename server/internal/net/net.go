@@ -20,6 +20,7 @@ type ClientMessage struct {
 	Type string  `json:"t"`
 	X    float64 `json:"x,omitempty"`
 	Z    float64 `json:"z,omitempty"`
+	Run  bool    `json:"run,omitempty"`
 	CX   int64   `json:"cx,omitempty"`
 	CZ   int64   `json:"cz,omitempty"`
 	ID   string  `json:"id,omitempty"`
@@ -214,7 +215,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		switch msg.Type {
 		case "input":
-			s.Game.Input(playerID, msg.X, msg.Z)
+			s.Game.Input(playerID, msg.X, msg.Z, msg.Run)
 		case "chunk":
 			// Restrict coordinates to avoid overflow and unbounded numeric inputs.
 			const maxChunkCoordinate = 1_000_000
