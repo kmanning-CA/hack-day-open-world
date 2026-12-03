@@ -203,3 +203,22 @@ func TestDialogueOverWebSocket(t *testing.T) {
 		t.Fatalf("expected dialogue end, got %q", end.Type)
 	}
 }
+
+func TestShutdownRejectsNewConnections(t *testing.T) {
+	handler := &Server{Game: game.New(), Chunks: world.NewCache(42)}
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	if err := handler.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := handler.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	conn, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if conn != nil {
+		conn.Close()
+	}
+	if err == nil || resp == nil || resp.StatusCode != 503 {
+		t.Fatalf("expected 503, got response %v, error %v", resp, err)
+	}
+}

@@ -2,10 +2,12 @@
 package net
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -53,16 +55,80 @@ type Server struct {
 	Logger *slog.Logger
 	Game   *game.Game
 	Chunks *world.Cache
+
+	mu          sync.Mutex
+	closing     bool
+	active      int
+	drained     chan struct{}
+	connections map[*websocket.Conn]struct{}
 }
 
 var upgrader = websocket.Upgrader{} // Default origin check permits same-origin browsers.
 
+// Shutdown rejects new connections, closes upgraded sockets and waits for all
+// handlers, including clients that connected without sending hello.
+func (s *Server) Shutdown(ctx context.Context) error {
+	s.mu.Lock()
+	s.closing = true
+	connections := make([]*websocket.Conn, 0, len(s.connections))
+	for conn := range s.connections {
+		connections = append(connections, conn)
+	}
+	drained := s.drained
+	active := s.active
+	s.mu.Unlock()
+	deadline := time.Now().Add(100 * time.Millisecond)
+	for _, conn := range connections {
+		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseGoingAway, "server shutting down"), deadline)
+		_ = conn.Close()
+	}
+	if active == 0 {
+		return nil
+	}
+	select {
+	case <-drained:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	if s.closing {
+		s.mu.Unlock()
+		http.Error(w, "server shutting down", http.StatusServiceUnavailable)
+		return
+	}
+	if s.active == 0 {
+		s.drained = make(chan struct{})
+	}
+	s.active++
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.active--
+		if s.active == 0 {
+			close(s.drained)
+		}
+		s.mu.Unlock()
+	}()
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
 	defer conn.Close()
+	s.mu.Lock()
+	if s.closing {
+		s.mu.Unlock()
+		return
+	}
+	if s.connections == nil {
+		s.connections = make(map[*websocket.Conn]struct{})
+	}
+	s.connections[conn] = struct{}{}
+	s.mu.Unlock()
+	defer func() { s.mu.Lock(); delete(s.connections, conn); s.mu.Unlock() }()
 	conn.SetReadLimit(4096)
 	var hello ClientMessage
 	if err := conn.ReadJSON(&hello); err != nil || hello.Type != "hello" {

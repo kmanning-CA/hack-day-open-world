@@ -2,9 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
+	"os/signal"
+	"time"
 
 	"github.com/kmanning-CA/hack-day-open-world/server/internal/game"
 	gameNet "github.com/kmanning-CA/hack-day-open-world/server/internal/net"
@@ -13,13 +17,61 @@ import (
 
 func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	worldGame := game.New()
-	go worldGame.Run(context.Background())
-	mux := http.NewServeMux()
-	mux.Handle("/ws", &gameNet.Server{Logger: logger, Game: worldGame, Chunks: world.NewCache(42)})
-	logger.Info("listening", "address", ":8080", "websocket", "/ws")
-	if err := http.ListenAndServe(":8080", mux); err != nil {
-		logger.Error("server stopped", "error", err)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	listener, err := net.Listen("tcp", ":8080")
+	if err != nil {
+		logger.Error("listen failed", "error", err)
 		os.Exit(1)
 	}
+	if err := run(ctx, listener, logger); err != nil {
+		logger.Error("server stopped with error", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, listener net.Listener, logger *slog.Logger) error {
+	gameCtx, stopGame := context.WithCancel(context.Background())
+	defer stopGame()
+	worldGame := game.New()
+	gameDone := make(chan struct{})
+	go func() { defer close(gameDone); worldGame.Run(gameCtx) }()
+	ws := &gameNet.Server{Logger: logger, Game: worldGame, Chunks: world.NewCache(42)}
+	mux := http.NewServeMux()
+	mux.Handle("/ws", ws)
+	server := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- server.Serve(listener) }()
+	logger.Info("listening", "address", listener.Addr().String(), "websocket", "/ws")
+	var serveErr error
+	serveReturned := false
+	select {
+	case <-ctx.Done():
+		logger.Info("shutdown requested")
+	case serveErr = <-serveDone:
+		serveReturned = true
+		if errors.Is(serveErr, http.ErrServerClosed) {
+			serveErr = nil
+		}
+	}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	wsErr := ws.Shutdown(shutdownCtx)
+	httpErr := server.Shutdown(shutdownCtx)
+	if httpErr != nil {
+		_ = server.Close()
+	}
+	stopGame()
+	<-gameDone
+	if !serveReturned {
+		err := <-serveDone
+		if !errors.Is(err, http.ErrServerClosed) {
+			serveErr = err
+		}
+	}
+	if err := errors.Join(serveErr, wsErr, httpErr); err != nil {
+		return err
+	}
+	logger.Info("shutdown complete")
+	return nil
 }
