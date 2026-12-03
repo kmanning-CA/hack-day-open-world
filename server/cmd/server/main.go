@@ -14,6 +14,7 @@ import (
 	"github.com/kmanning-CA/hack-day-open-world/server/internal/character"
 	"github.com/kmanning-CA/hack-day-open-world/server/internal/game"
 	gameNet "github.com/kmanning-CA/hack-day-open-world/server/internal/net"
+	"github.com/kmanning-CA/hack-day-open-world/server/internal/quest"
 	"github.com/kmanning-CA/hack-day-open-world/server/internal/world"
 )
 
@@ -52,6 +53,19 @@ func run(ctx context.Context, listener net.Listener, logger *slog.Logger) error 
 	if err != nil {
 		return err
 	}
+	questPath := os.Getenv("GAME_QUESTS")
+	lootPath := os.Getenv("GAME_LOOT_TABLES")
+	var questContent *quest.Content
+	if questPath == "" && lootPath == "" {
+		questContent, err = quest.LoadDefaultContent()
+	} else if questPath == "" || lootPath == "" {
+		return errors.New("set both GAME_QUESTS and GAME_LOOT_TABLES, or neither")
+	} else {
+		questContent, err = quest.LoadContentPaths(questPath, lootPath)
+	}
+	if err != nil {
+		return err
+	}
 	databasePath := os.Getenv("GAME_DB")
 	if databasePath == "" {
 		databasePath = "world.db"
@@ -64,7 +78,7 @@ func run(ctx context.Context, listener net.Listener, logger *slog.Logger) error 
 
 	gameCtx, stopGame := context.WithCancel(context.Background())
 	defer stopGame()
-	worldGame := game.New()
+	worldGame := game.NewWithQuestContent(questContent)
 	gameDone := make(chan struct{})
 	go func() { defer close(gameDone); worldGame.Run(gameCtx) }()
 	ws := &gameNet.Server{Logger: logger, Game: worldGame, Chunks: world.NewCache(42), Characters: characters}

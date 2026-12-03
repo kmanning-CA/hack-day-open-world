@@ -1,0 +1,50 @@
+{
+  "default_quest": "bridge_repair",
+  "quests": [
+    {
+      "id": "bridge_repair",
+      "start_node": "bridge",
+      "nodes": {
+        "bridge": {
+          "prompt": "The village bridge has collapsed. How should the party help?",
+          "choices": [
+            {
+              "text": "Forge iron brackets for the bridge",
+              "next": "bridge_repaired",
+              "requires": { "career": "blacksmith" }
+            },
+            {
+              "text": "Shape timber supports for the bridge",
+              "next": "bridge_repaired",
+              "requires": { "career": "carpenter" }
+            },
+            {
+              "text": "Use your long experience to coordinate a careful repair",
+              "next": "bridge_repaired",
+              "requires": { "age_band": "50-70" }
+            },
+            {
+              "text": "Organize villagers to make a temporary ferry",
+              "next": "ferry_built"
+            },
+            {
+              "text": "Use a rope to secure a temporary crossing",
+              "next": "ferry_built",
+              "requires": { "item": "hemp_rope" }
+            }
+          ]
+        },
+        "bridge_repaired": {
+          "outcome": "bridge_repaired",
+          "text": "The bridge is repaired, and the village road is open again.",
+          "loot_category": "supplies"
+        },
+        "ferry_built": {
+          "outcome": "ferry_built",
+          "text": "The ferry carries villagers safely across the river.",
+          "loot_category": "gold"
+        }
+      }
+    }
+  ]
+}

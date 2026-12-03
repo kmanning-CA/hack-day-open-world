@@ -20,7 +20,7 @@ const RunSpeed = 7.0     // world units per second while running
 const AOIChunkRadius = 1 // Stream the player's chunk and its eight neighbors.
 const inputQueueCapacity = 4096
 const maxInputsPerTick = 1024
-const MaxQuestPartySize = 2
+const MaxQuestPartySize = 3
 
 type Entity struct {
 	ID   string  `json:"id"`
@@ -39,6 +39,11 @@ type ChunkCoord struct {
 type WorldUpdate struct {
 	Entities []Entity
 	Chunks   []ChunkCoord
+}
+
+type CharacterProfile struct {
+	Career  string
+	AgeBand string
 }
 
 type PartyEvent struct {
@@ -66,6 +71,9 @@ type player struct {
 	session      uint64
 	partyID      string
 	questID      string
+	career       string
+	ageBand      string
+	inventory    map[string]int
 	conversation npc.Conversation
 }
 
@@ -83,24 +91,34 @@ type partyInvite struct {
 
 // Game protects player state with a mutex; its tick never waits for a client.
 type Game struct {
-	mu          sync.Mutex
-	players     map[string]*player
-	inputs      chan inputCommand
-	nextSession uint64
-	nextParty   uint64
-	nextQuest   uint64
-	parties     map[string]*party
-	invites     map[string]partyInvite
-	quests      map[string]*quest.Instance
+	mu           sync.Mutex
+	players      map[string]*player
+	inputs       chan inputCommand
+	nextSession  uint64
+	nextParty    uint64
+	nextQuest    uint64
+	parties      map[string]*party
+	invites      map[string]partyInvite
+	quests       map[string]*quest.Instance
+	questContent *quest.Content
 }
 
 func New() *Game {
+	content, err := quest.LoadDefaultContent()
+	if err != nil {
+		panic(err)
+	}
+	return NewWithQuestContent(content)
+}
+
+func NewWithQuestContent(content *quest.Content) *Game {
 	return &Game{
-		players: make(map[string]*player),
-		inputs:  make(chan inputCommand, inputQueueCapacity),
-		parties: make(map[string]*party),
-		invites: make(map[string]partyInvite),
-		quests:  make(map[string]*quest.Instance),
+		players:      make(map[string]*player),
+		inputs:       make(chan inputCommand, inputQueueCapacity),
+		parties:      make(map[string]*party),
+		invites:      make(map[string]partyInvite),
+		quests:       make(map[string]*quest.Instance),
+		questContent: content,
 	}
 }
 
@@ -113,12 +131,26 @@ func (g *Game) Join(id string, snapshots chan<- []Entity) uint64 {
 }
 
 // JoinWithUpdates subscribes a connection to its filtered world view.
-func (g *Game) JoinWithUpdates(id string, updates chan WorldUpdate, events chan<- any) uint64 {
+func (g *Game) JoinWithUpdates(id string, updates chan WorldUpdate, events chan<- any, profiles ...CharacterProfile) uint64 {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	session := g.newSessionLocked()
-	g.players[id] = &player{entity: Entity{ID: id, Kind: "player"}, updates: updates, events: events, session: session}
+	joined := &player{entity: Entity{ID: id, Kind: "player"}, updates: updates, events: events, session: session, inventory: make(map[string]int)}
+	if len(profiles) > 0 {
+		joined.career = profiles[0].Career
+		joined.ageBand = profiles[0].AgeBand
+	}
+	g.players[id] = joined
 	return session
+}
+
+func (g *Game) SetCharacterProfile(id string, profile CharacterProfile) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if member := g.players[id]; member != nil {
+		member.career = profile.Career
+		member.ageBand = profile.AgeBand
+	}
 }
 
 func (g *Game) newSessionLocked() uint64 {
@@ -245,7 +277,7 @@ func (g *Game) AcceptInvite(playerID, partyID string) error {
 		return errors.New("party invite not found")
 	}
 	currentParty := g.parties[partyID]
-	if currentParty == nil || len(currentParty.members) >= MaxQuestPartySize {
+	if currentParty == nil || currentParty.questID != "" || len(currentParty.members) >= MaxQuestPartySize {
 		delete(g.invites, playerID)
 		return errors.New("party is no longer available")
 	}
@@ -267,49 +299,118 @@ func (g *Game) AcceptInvite(playerID, partyID string) error {
 	return nil
 }
 
-func (g *Game) StartQuest(playerID string) error {
+func (g *Game) DeclineInvite(playerID, partyID string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	invite, exists := g.invites[playerID]
+	if !exists || invite.partyID != partyID {
+		return errors.New("party invite not found")
+	}
+	delete(g.invites, playerID)
+	g.emitLocked(invite.fromID, PartyEvent{Type: "party_invite_declined", PartyID: partyID, From: playerID})
+	currentParty := g.parties[partyID]
+	if currentParty != nil && len(currentParty.members) == 1 {
+		stillInviting := false
+		for _, pending := range g.invites {
+			if pending.partyID == partyID {
+				stillInviting = true
+				break
+			}
+		}
+		if !stillInviting {
+			if leader := g.players[currentParty.leaderID]; leader != nil {
+				leader.partyID = ""
+			}
+			delete(g.parties, partyID)
+		}
+	}
+	return nil
+}
+
+func (g *Game) StartQuest(playerID, definitionID string) error {
 	g.mu.Lock()
 	currentPlayer := g.players[playerID]
-	if currentPlayer == nil || currentPlayer.partyID == "" {
+	if currentPlayer == nil {
 		g.mu.Unlock()
-		return errors.New("player must be in a two-player party")
+		return errors.New("player is not connected")
+	}
+	if currentPlayer.questID != "" {
+		g.mu.Unlock()
+		return errors.New("player already has an active quest")
+	}
+	if _, hasInvite := g.invites[playerID]; hasInvite && currentPlayer.partyID == "" {
+		g.mu.Unlock()
+		return errors.New("accept or decline the pending party invite first")
+	}
+	if currentPlayer.partyID == "" {
+		g.nextParty++
+		partyID := fmt.Sprintf("party-%d", g.nextParty)
+		currentPlayer.partyID = partyID
+		g.parties[partyID] = &party{id: partyID, leaderID: playerID, members: []string{playerID}}
 	}
 	currentParty := g.parties[currentPlayer.partyID]
 	if currentParty == nil || currentParty.leaderID != playerID {
 		g.mu.Unlock()
 		return errors.New("only the party leader can start a quest")
 	}
-	if len(currentParty.members) != MaxQuestPartySize {
+	if len(currentParty.members) < 1 || len(currentParty.members) > MaxQuestPartySize {
 		g.mu.Unlock()
-		return errors.New("quest requires a two-player party")
+		return errors.New("quest party must contain one to three players")
 	}
 	if currentParty.questID != "" {
 		g.mu.Unlock()
 		return errors.New("party already has an active quest")
 	}
-	outputs := make(map[string]chan<- any, len(currentParty.members))
+	if g.questContent == nil {
+		g.mu.Unlock()
+		return errors.New("quest content is unavailable")
+	}
+	if definitionID == "" {
+		definitionID = g.questContent.DefaultQuest
+	}
+	definition, exists := g.questContent.Quests[definitionID]
+	if !exists {
+		g.mu.Unlock()
+		return errors.New("quest definition not found")
+	}
+	members := make([]quest.Member, 0, len(currentParty.members))
 	for _, memberID := range currentParty.members {
 		member := g.players[memberID]
 		if member == nil || member.events == nil || member.questID != "" {
 			g.mu.Unlock()
 			return errors.New("all party members must be connected and available")
 		}
-		outputs[memberID] = member.events
+		members = append(members, quest.Member{
+			ID:     memberID,
+			Leader: memberID == currentParty.leaderID,
+			State:  quest.PlayerState{Career: member.career, AgeBand: member.ageBand, Inventory: member.inventory},
+			Output: member.events,
+		})
 	}
 	g.nextQuest++
 	questID := fmt.Sprintf("quest-%d", g.nextQuest)
-	instance := quest.NewInstance(questID, outputs, g.finishQuest)
+	instance, err := quest.NewInstance(questID, definition, g.questContent.LootTables, members, g.finishQuest)
+	if err != nil {
+		g.mu.Unlock()
+		return err
+	}
 	g.quests[questID] = instance
 	currentParty.questID = questID
+	for targetID, invite := range g.invites {
+		if invite.partyID == currentParty.id {
+			delete(g.invites, targetID)
+			g.emitLocked(targetID, PartyEvent{Type: "party_invite_cancelled", PartyID: currentParty.id})
+		}
+	}
 	for _, memberID := range currentParty.members {
 		g.players[memberID].questID = questID
 	}
-	g.mu.Unlock()
 	instance.Start()
+	g.mu.Unlock()
 	return nil
 }
 
-func (g *Game) ChooseQuest(playerID, questID string, choice int) error {
+func (g *Game) ChooseQuest(playerID, questID, nodeID string, choice int) error {
 	g.mu.Lock()
 	member := g.players[playerID]
 	if member == nil || member.questID != questID {
@@ -321,16 +422,19 @@ func (g *Game) ChooseQuest(playerID, questID string, choice int) error {
 	if instance == nil {
 		return errors.New("quest is no longer active")
 	}
-	return instance.Choose(quest.ChoiceCommand{PlayerID: playerID, Choice: choice})
+	return instance.Choose(quest.ChoiceCommand{PlayerID: playerID, NodeID: nodeID, Choice: choice})
 }
 
-func (g *Game) finishQuest(questID string) {
+func (g *Game) finishQuest(questID string, rewards map[string]quest.LootItem) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	delete(g.quests, questID)
 	for _, member := range g.players {
 		if member.questID == questID {
 			member.questID = ""
+			if reward, awarded := rewards[member.entity.ID]; awarded {
+				member.inventory[reward.ID] += reward.Amount
+			}
 			if currentParty := g.parties[member.partyID]; currentParty != nil && currentParty.questID == questID {
 				currentParty.questID = ""
 			}

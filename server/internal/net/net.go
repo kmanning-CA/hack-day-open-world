@@ -20,21 +20,23 @@ import (
 )
 
 type ClientMessage struct {
-	Type    string  `json:"type"`
-	X       float64 `json:"x,omitempty"`
-	Z       float64 `json:"z,omitempty"`
-	Run     bool    `json:"run,omitempty"`
-	CX      int64   `json:"cx,omitempty"`
-	CZ      int64   `json:"cz,omitempty"`
-	ID      string  `json:"id,omitempty"`
-	Opt     *int    `json:"opt,omitempty"`
-	Name    string  `json:"name,omitempty"`
-	Gender  string  `json:"gender,omitempty"`
-	AgeBand string  `json:"age_band,omitempty"`
-	Career  string  `json:"career,omitempty"`
-	PartyID string  `json:"party_id,omitempty"`
-	QuestID string  `json:"quest_id,omitempty"`
-	Choice  *int    `json:"choice,omitempty"`
+	Type         string  `json:"type"`
+	X            float64 `json:"x,omitempty"`
+	Z            float64 `json:"z,omitempty"`
+	Run          bool    `json:"run,omitempty"`
+	CX           int64   `json:"cx,omitempty"`
+	CZ           int64   `json:"cz,omitempty"`
+	ID           string  `json:"id,omitempty"`
+	Opt          *int    `json:"opt,omitempty"`
+	Name         string  `json:"name,omitempty"`
+	Gender       string  `json:"gender,omitempty"`
+	AgeBand      string  `json:"age_band,omitempty"`
+	Career       string  `json:"career,omitempty"`
+	PartyID      string  `json:"party_id,omitempty"`
+	QuestID      string  `json:"quest_id,omitempty"`
+	NodeID       string  `json:"node_id,omitempty"`
+	Choice       *int    `json:"choice,omitempty"`
+	DefinitionID string  `json:"definition_id,omitempty"`
 }
 type ChunkMessage struct {
 	Type    string      `json:"type"`
@@ -308,7 +310,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case <-writerDone:
 		return
 	}
-	sessionID := s.Game.JoinWithUpdates(playerID, updates, events)
+	profile := game.CharacterProfile{}
+	if savedCharacter != nil {
+		profile = game.CharacterProfile{Career: savedCharacter.Career, AgeBand: savedCharacter.AgeBand}
+	}
+	sessionID := s.Game.JoinWithUpdates(playerID, updates, events, profile)
 	defer s.Game.LeaveSession(playerID, sessionID)
 	send := func(response any) bool {
 		select {
@@ -343,18 +349,22 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if err := s.Game.AcceptInvite(playerID, msg.PartyID); err != nil && !send(ErrorMessage{Type: "error", Message: err.Error()}) {
 				return
 			}
+		case "party_decline":
+			if err := s.Game.DeclineInvite(playerID, msg.PartyID); err != nil && !send(ErrorMessage{Type: "error", Message: err.Error()}) {
+				return
+			}
 		case "start_quest":
-			if err := s.Game.StartQuest(playerID); err != nil && !send(ErrorMessage{Type: "error", Message: err.Error()}) {
+			if err := s.Game.StartQuest(playerID, msg.DefinitionID); err != nil && !send(ErrorMessage{Type: "error", Message: err.Error()}) {
 				return
 			}
 		case "quest_choice":
-			if msg.Choice == nil {
-				if !send(ErrorMessage{Type: "error", Message: "choice is required"}) {
+			if msg.Choice == nil || msg.NodeID == "" {
+				if !send(ErrorMessage{Type: "error", Message: "node_id and choice are required"}) {
 					return
 				}
 				continue
 			}
-			if err := s.Game.ChooseQuest(playerID, msg.QuestID, *msg.Choice); err != nil && !send(ErrorMessage{Type: "error", Message: err.Error()}) {
+			if err := s.Game.ChooseQuest(playerID, msg.QuestID, msg.NodeID, *msg.Choice); err != nil && !send(ErrorMessage{Type: "error", Message: err.Error()}) {
 				return
 			}
 		case "create_character":
@@ -377,6 +387,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 				continue
 			}
+			s.Game.SetCharacterProfile(playerID, game.CharacterProfile{Career: value.Career, AgeBand: value.AgeBand})
 			if !send(CharacterMessage{Type: "character_created", Character: value}) {
 				return
 			}

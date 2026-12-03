@@ -1,0 +1,26 @@
+{
+  "loot_tables": [
+    {
+      "category": "supplies",
+      "items": [
+        { "id": "hemp_rope", "name": "Hemp rope", "weight": 4, "min_amount": 1, "max_amount": 2 },
+        { "id": "iron_nails", "name": "Iron nails", "weight": 3, "min_amount": 2, "max_amount": 5 },
+        { "id": "timber_plank", "name": "Timber plank", "weight": 3, "min_amount": 1, "max_amount": 3 }
+      ]
+    },
+    {
+      "category": "gold",
+      "items": [
+        { "id": "village_coin", "name": "Village coin", "weight": 7, "min_amount": 3, "max_amount": 12 },
+        { "id": "silver_mark", "name": "Silver mark", "weight": 3, "min_amount": 1, "max_amount": 3 }
+      ]
+    },
+    {
+      "category": "armour",
+      "items": [
+        { "id": "leather_cap", "name": "Leather cap", "weight": 5, "min_amount": 1, "max_amount": 1 },
+        { "id": "bronze_bracer", "name": "Bronze bracer", "weight": 5, "min_amount": 1, "max_amount": 1 }
+      ]
+    }
+  ]
+}
