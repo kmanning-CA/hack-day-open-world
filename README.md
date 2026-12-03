@@ -11,3 +11,13 @@ After the welcome, the server sends `snap` messages 20 times per second. Send `{
 Request terrain with `{"t":"chunk","cx":-2,"cz":3}`. The response has `t`, `cx`, `cz`, and `h` (32 rows of 32 heights, indexed as `h[z][x]`). Chunks use the server's world seed and are cached in memory. Chunk coordinates are limited to ±1,000,000; a client that cannot receive its queued chunk responses is disconnected.
 
 The Wanderer (`id: "wanderer"`, `kind: "npc"`) appears in snapshots at `(2, 0)`. Within 3 world units, send `{"t":"interact","id":"wanderer"}` to receive `dlg` with text and options. Reply with `{"t":"choose","opt":0}` using the zero-based option index. An invalid index repeats the current dialogue; a goodbye or a choice made after walking out of range ends it with `dlg_end`.
+
+## Godot viewer
+
+1. Start the Go server as described above and leave it running.
+2. Open `godot/project.godot` in Godot 4.5 or newer and press F6 (or F5) to run the scene.
+3. Use WASD or the arrow keys to move. Your player is cyan, other players are pink, and the Wanderer is gold. Press E near the Wanderer, then click a dialogue option.
+
+The viewer connects to `ws://127.0.0.1:8080/ws`, requests chunks around the player, and builds meshes from server-supplied heights. Run a second viewer to see another player. Movement and dialogue are controlled by the server.
+
+For an automated headless check, leave the server running and run `godot --headless --path godot --script res://m7_check.gd` from the repository root. It checks the connection, terrain, movement snapshots, and dialogue.
