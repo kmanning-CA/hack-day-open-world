@@ -3,6 +3,8 @@ package game
 import (
 	"math"
 	"testing"
+
+	"github.com/kmanning-CA/hack-day-open-world/server/internal/npc"
 )
 
 func TestMovementAndSlowClient(t *testing.T) {
@@ -31,7 +33,35 @@ func TestMovementAndSlowClient(t *testing.T) {
 	g.Leave("slow")
 	g.Input("fast", 0, 0)
 	g.tick()
-	if got := <-fast; len(got) != 1 || got[0].ID != "fast" {
+	if got := <-fast; len(got) != 2 || got[0].ID != npc.ID || got[1].ID != "fast" {
 		t.Fatalf("unexpected players: %+v", got)
+	}
+}
+
+func TestDialogueDistanceAndPlayerState(t *testing.T) {
+	g := New()
+	g.Join("a", make(chan []Entity, 1))
+	g.Join("b", make(chan []Entity, 1))
+	if _, ok := g.Interact("a", "other"); ok {
+		t.Fatal("unknown NPC accepted")
+	}
+	if _, ok := g.Interact("a", npc.ID); !ok {
+		t.Fatal("nearby NPC rejected")
+	}
+	if _, _, ok := g.Choose("b", 0); ok {
+		t.Fatal("another player inherited a conversation")
+	}
+	g.Input("a", -1, 0)
+	for i := 0; i < 16; i++ {
+		g.tick()
+	}
+	if _, ok := g.Interact("a", npc.ID); ok {
+		t.Fatal("distant NPC accepted")
+	}
+	if _, ended, ok := g.Choose("a", 0); !ok || !ended {
+		t.Fatal("walking away did not end conversation")
+	}
+	if _, _, ok := g.Choose("a", 0); ok {
+		t.Fatal("conversation remained active")
 	}
 }

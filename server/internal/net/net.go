@@ -10,6 +10,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/kmanning-CA/hack-day-open-world/server/internal/game"
+	"github.com/kmanning-CA/hack-day-open-world/server/internal/npc"
 	"github.com/kmanning-CA/hack-day-open-world/server/internal/world"
 )
 
@@ -20,7 +21,7 @@ type ClientMessage struct {
 	CX   int64   `json:"cx,omitempty"`
 	CZ   int64   `json:"cz,omitempty"`
 	ID   string  `json:"id,omitempty"`
-	Opt  int     `json:"opt,omitempty"`
+	Opt  *int    `json:"opt,omitempty"`
 }
 type ChunkMessage struct {
 	Type    string      `json:"t"`
@@ -82,7 +83,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	playerID := hex.EncodeToString(id[:])
 	snapshots := make(chan []game.Entity, 1)
-	chunks := make(chan ChunkMessage, 8)
+	responses := make(chan any, 8)
 	stop := make(chan struct{})
 	writerDone := make(chan struct{})
 	ready := make(chan struct{})
@@ -108,8 +109,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				if err := write(SnapshotMessage{Type: "snap", Entities: entities}); err != nil {
 					return
 				}
-			case chunk := <-chunks:
-				if err := write(chunk); err != nil {
+			case response := <-responses:
+				if err := write(response); err != nil {
 					return
 				}
 			}
@@ -123,6 +124,23 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Game.Join(playerID, snapshots)
 	defer s.Game.Leave(playerID)
+	send := func(response any) bool {
+		select {
+		case responses <- response:
+			return true
+		case <-writerDone:
+			return false
+		default:
+			return false
+		}
+	}
+	dialogue := func(node npc.Node) DialogueMessage {
+		options := make([]string, len(node.Options))
+		for i, option := range node.Options {
+			options[i] = option.Text
+		}
+		return DialogueMessage{Type: "dlg", Speaker: npc.Name, Text: node.Text, Options: options}
+	}
 	for {
 		var msg ClientMessage
 		if err := conn.ReadJSON(&msg); err != nil {
@@ -139,11 +157,26 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			chunk := ChunkMessage{Type: "chunk", CX: msg.CX, CZ: msg.CZ, Heights: s.Chunks.Get(msg.CX, msg.CZ)}
 			// A client that cannot consume its chunk responses is disconnected.
-			select {
-			case chunks <- chunk:
-			case <-writerDone:
+			if !send(chunk) {
 				return
-			default:
+			}
+		case "interact":
+			if node, ok := s.Game.Interact(playerID, msg.ID); ok && !send(dialogue(node)) {
+				return
+			}
+		case "choose":
+			if msg.Opt == nil {
+				continue
+			}
+			node, ended, ok := s.Game.Choose(playerID, *msg.Opt)
+			if !ok {
+				continue
+			}
+			if ended {
+				if !send(DialogueEndMessage{Type: "dlg_end"}) {
+					return
+				}
+			} else if !send(dialogue(node)) {
 				return
 			}
 		}
