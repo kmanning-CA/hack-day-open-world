@@ -95,7 +95,7 @@ func TestTwoPlayersSeeMovementAndDisconnect(t *testing.T) {
 	waitFor(first, moving)
 	waitFor(second, moving)
 	first.Close()
-	waitFor(second, func(entities []game.Entity) bool { return len(entities) == 1 && entities[0].ID == b.ID })
+	waitFor(second, func(entities []game.Entity) bool { return len(entities) == 2 && entities[1].ID == b.ID })
 }
 
 func TestRequiresHello(t *testing.T) {
@@ -140,5 +140,66 @@ func TestChunkRequest(t *testing.T) {
 	}
 	if chunk.Type != "chunk" || chunk.CX != -2 || chunk.CZ != 3 || chunk.Heights != world.GenChunk(42, -2, 3) {
 		t.Fatalf("unexpected chunk response: type=%q coords=(%d,%d)", chunk.Type, chunk.CX, chunk.CZ)
+	}
+}
+
+func TestDialogueOverWebSocket(t *testing.T) {
+	server := httptest.NewServer(&Server{Game: game.New(), Chunks: world.NewCache(42)})
+	defer server.Close()
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	if err := conn.WriteJSON(ClientMessage{Type: "hello"}); err != nil {
+		t.Fatal(err)
+	}
+	var welcome WelcomeMessage
+	if err := conn.ReadJSON(&welcome); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.WriteJSON(ClientMessage{Type: "interact", ID: "wanderer"}); err != nil {
+		t.Fatal(err)
+	}
+	var first DialogueMessage
+	if err := conn.ReadJSON(&first); err != nil {
+		t.Fatal(err)
+	}
+	if first.Type != "dlg" || len(first.Options) != 3 {
+		t.Fatalf("bad first dialogue: %+v", first)
+	}
+	invalid := 99
+	if err := conn.WriteJSON(ClientMessage{Type: "choose", Opt: &invalid}); err != nil {
+		t.Fatal(err)
+	}
+	var repeat DialogueMessage
+	if err := conn.ReadJSON(&repeat); err != nil {
+		t.Fatal(err)
+	}
+	if repeat.Text != first.Text {
+		t.Fatal("invalid choice changed the dialogue")
+	}
+	choice := 0
+	if err := conn.WriteJSON(ClientMessage{Type: "choose", Opt: &choice}); err != nil {
+		t.Fatal(err)
+	}
+	var next DialogueMessage
+	if err := conn.ReadJSON(&next); err != nil {
+		t.Fatal(err)
+	}
+	if next.Type != "dlg" || next.Text == first.Text || len(next.Options) != 2 {
+		t.Fatalf("bad branch: %+v", next)
+	}
+	choice = 1
+	if err := conn.WriteJSON(ClientMessage{Type: "choose", Opt: &choice}); err != nil {
+		t.Fatal(err)
+	}
+	var end DialogueEndMessage
+	if err := conn.ReadJSON(&end); err != nil {
+		t.Fatal(err)
+	}
+	if end.Type != "dlg_end" {
+		t.Fatalf("expected dialogue end, got %q", end.Type)
 	}
 }

@@ -7,3 +7,5 @@ From the `server` directory, run `go run ./cmd/server`. The WebSocket endpoint i
 After the welcome, the server sends `snap` messages 20 times per second. Send `{"t":"input","x":1,"z":0}` to move along the x axis; input remains active until you send a new direction. Send `{"t":"input","x":0,"z":0}` to stop. Directions longer than one are normalized, and positions use world units. Connect a second client to see both players in the snapshots.
 
 Request terrain with `{"t":"chunk","cx":-2,"cz":3}`. The response has `t`, `cx`, `cz`, and `h` (32 rows of 32 heights, indexed as `h[z][x]`). Chunks use the server's world seed and are cached in memory. Chunk coordinates are limited to ±1,000,000; a client that cannot receive its queued chunk responses is disconnected.
+
+The Wanderer (`id: "wanderer"`, `kind: "npc"`) appears in snapshots at `(2, 0)`. Within 3 world units, send `{"t":"interact","id":"wanderer"}` to receive `dlg` with text and options. Reply with `{"t":"choose","opt":0}` using the zero-based option index. An invalid index repeats the current dialogue; a goodbye or a choice made after walking out of range ends it with `dlg_end`.
