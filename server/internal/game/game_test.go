@@ -68,11 +68,11 @@ func TestDialogueDistanceAndPlayerState(t *testing.T) {
 
 func TestQueuedInputFromPreviousSessionIsIgnored(t *testing.T) {
 	g := New()
-	oldSession := g.JoinWithUpdates("player", make(chan WorldUpdate, 1))
+	oldSession := g.JoinWithUpdates("player", make(chan WorldUpdate, 1), make(chan any, 4))
 	g.Input("player", oldSession, 1, 0, false)
 	g.LeaveSession("player", oldSession)
 	newUpdates := make(chan WorldUpdate, 1)
-	g.JoinWithUpdates("player", newUpdates)
+	g.JoinWithUpdates("player", newUpdates, make(chan any, 4))
 	g.tick()
 	update := <-newUpdates
 	for _, entity := range update.Entities {

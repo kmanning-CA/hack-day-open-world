@@ -14,6 +14,10 @@ Clients may request terrain with `{"type":"chunk","cx":0,"cz":0}` when the chunk
 
 The Wanderer (`id: "wanderer"`, `kind: "npc"`) appears in state updates at `(2, 0)`. Within 3 world units, send `{"type":"interact","id":"wanderer"}` to receive `dialogue` with text and options. Reply with `{"type":"choose","opt":0}` using the zero-based option index. An invalid index repeats the current dialogue; a goodbye or a choice made after walking out of range ends it with `dialogue_end`.
 
+## M3 two-player quest
+
+Invite a connected player with `{"type":"party_invite","id":"<player-id>"}`. The target receives `party_invite` with a `party_id`; accept it using `{"type":"party_accept","party_id":"<party-id>"}`. A party has one leader and a maximum of two members in this phase. The leader starts the hardcoded bridge quest with `{"type":"start_quest"}`. Both members receive the same `quest_node` with a `quest_id`, prompt, and two choices. Either member can submit the party's single choice using `{"type":"quest_choice","quest_id":"<quest-id>","choice":0}` (or choice `1`). The first valid submitted choice resolves the decision, and both members receive the same `quest_result`. Disconnecting during a quest cancels it and disbands the party. Voting, one-player parties, three-player parties, JSON-defined quests, and loot are part of M4 and later.
+
 ## Godot viewer
 
 1. Start the Go server as described above and leave it running.

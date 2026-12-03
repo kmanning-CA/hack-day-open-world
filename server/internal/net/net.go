@@ -32,6 +32,9 @@ type ClientMessage struct {
 	Gender  string  `json:"gender,omitempty"`
 	AgeBand string  `json:"age_band,omitempty"`
 	Career  string  `json:"career,omitempty"`
+	PartyID string  `json:"party_id,omitempty"`
+	QuestID string  `json:"quest_id,omitempty"`
+	Choice  *int    `json:"choice,omitempty"`
 }
 type ChunkMessage struct {
 	Type    string      `json:"type"`
@@ -228,6 +231,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.releaseSession(playerID, conn)
 	updates := make(chan game.WorldUpdate, 1)
+	events := make(chan any, 32)
 	responses := make(chan any, 8)
 	stop := make(chan struct{})
 	writerDone := make(chan struct{})
@@ -287,6 +291,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					}
 					loadedChunks[coord] = struct{}{}
 				}
+			case event := <-events:
+				if err := write(event); err != nil {
+					return
+				}
 			case response := <-responses:
 				if err := write(response); err != nil {
 					return
@@ -300,7 +308,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case <-writerDone:
 		return
 	}
-	sessionID := s.Game.JoinWithUpdates(playerID, updates)
+	sessionID := s.Game.JoinWithUpdates(playerID, updates, events)
 	defer s.Game.LeaveSession(playerID, sessionID)
 	send := func(response any) bool {
 		select {
@@ -327,6 +335,28 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		switch msg.Type {
 		case "input":
 			s.Game.Input(playerID, sessionID, msg.X, msg.Z, msg.Run)
+		case "party_invite":
+			if err := s.Game.Invite(playerID, msg.ID); err != nil && !send(ErrorMessage{Type: "error", Message: err.Error()}) {
+				return
+			}
+		case "party_accept":
+			if err := s.Game.AcceptInvite(playerID, msg.PartyID); err != nil && !send(ErrorMessage{Type: "error", Message: err.Error()}) {
+				return
+			}
+		case "start_quest":
+			if err := s.Game.StartQuest(playerID); err != nil && !send(ErrorMessage{Type: "error", Message: err.Error()}) {
+				return
+			}
+		case "quest_choice":
+			if msg.Choice == nil {
+				if !send(ErrorMessage{Type: "error", Message: "choice is required"}) {
+					return
+				}
+				continue
+			}
+			if err := s.Game.ChooseQuest(playerID, msg.QuestID, *msg.Choice); err != nil && !send(ErrorMessage{Type: "error", Message: err.Error()}) {
+				return
+			}
 		case "create_character":
 			if s.Characters == nil {
 				if !send(ErrorMessage{Type: "error", Message: "character storage is unavailable"}) {
