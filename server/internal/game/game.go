@@ -40,7 +40,7 @@ type player struct {
 	x, z         float64
 	running      bool
 	snapshots    chan<- []Entity
-	updates      chan<- WorldUpdate
+	updates      chan WorldUpdate
 	conversation npc.Conversation
 }
 
@@ -59,7 +59,7 @@ func (g *Game) Join(id string, snapshots chan<- []Entity) {
 }
 
 // JoinWithUpdates subscribes a connection to its filtered world view.
-func (g *Game) JoinWithUpdates(id string, updates chan<- WorldUpdate) {
+func (g *Game) JoinWithUpdates(id string, updates chan WorldUpdate) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.players[id] = &player{entity: Entity{ID: id, Kind: "player"}, updates: updates}

@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"time"
 
+	"github.com/kmanning-CA/hack-day-open-world/server/internal/character"
 	"github.com/kmanning-CA/hack-day-open-world/server/internal/game"
 	gameNet "github.com/kmanning-CA/hack-day-open-world/server/internal/net"
 	"github.com/kmanning-CA/hack-day-open-world/server/internal/world"
@@ -31,12 +32,22 @@ func main() {
 }
 
 func run(ctx context.Context, listener net.Listener, logger *slog.Logger) error {
+	databasePath := os.Getenv("GAME_DB")
+	if databasePath == "" {
+		databasePath = "world.db"
+	}
+	characters, err := character.Open(databasePath)
+	if err != nil {
+		return err
+	}
+	defer characters.Close()
+
 	gameCtx, stopGame := context.WithCancel(context.Background())
 	defer stopGame()
 	worldGame := game.New()
 	gameDone := make(chan struct{})
 	go func() { defer close(gameDone); worldGame.Run(gameCtx) }()
-	ws := &gameNet.Server{Logger: logger, Game: worldGame, Chunks: world.NewCache(42)}
+	ws := &gameNet.Server{Logger: logger, Game: worldGame, Chunks: world.NewCache(42), Characters: characters}
 	mux := http.NewServeMux()
 	mux.Handle("/ws", ws)
 	server := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
