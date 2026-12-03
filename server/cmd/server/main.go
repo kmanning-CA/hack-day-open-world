@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"time"
 
 	"github.com/kmanning-CA/hack-day-open-world/server/internal/character"
@@ -32,11 +33,30 @@ func main() {
 }
 
 func run(ctx context.Context, listener net.Listener, logger *slog.Logger) error {
+	optionsPath := os.Getenv("GAME_CHARACTER_OPTIONS")
+	if optionsPath == "" {
+		for _, candidate := range []string{
+			filepath.Join("data", "character_options.json"),
+			filepath.Join("..", "..", "data", "character_options.json"),
+		} {
+			if _, err := os.Stat(candidate); err == nil {
+				optionsPath = candidate
+				break
+			}
+		}
+		if optionsPath == "" {
+			return errors.New("character options file not found; set GAME_CHARACTER_OPTIONS")
+		}
+	}
+	options, err := character.LoadOptions(optionsPath)
+	if err != nil {
+		return err
+	}
 	databasePath := os.Getenv("GAME_DB")
 	if databasePath == "" {
 		databasePath = "world.db"
 	}
-	characters, err := character.Open(databasePath)
+	characters, err := character.Open(databasePath, options)
 	if err != nil {
 		return err
 	}

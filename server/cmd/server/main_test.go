@@ -26,13 +26,13 @@ func TestShutdownClosesClientsAndStopsWorkers(t *testing.T) {
 			cancel()
 			t.Fatal(err)
 		}
-		if err := active.WriteJSON(map[string]string{"t": "hello"}); err != nil {
+		if err := active.WriteJSON(map[string]string{"type": "join"}); err != nil {
 			cancel()
 			t.Fatal(err)
 		}
 		active.SetReadDeadline(time.Now().Add(5 * time.Second))
 		var welcome struct {
-			Type string `json:"t"`
+			Type string `json:"type"`
 		}
 		if err := active.ReadJSON(&welcome); err != nil || welcome.Type != "welcome" {
 			cancel()

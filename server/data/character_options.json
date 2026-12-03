@@ -1,0 +1,5 @@
+{
+  "genders": ["female", "male", "nonbinary"],
+  "age_bands": ["10-18", "18-30", "50-70"],
+  "careers": ["blacksmith", "carpenter"]
+}

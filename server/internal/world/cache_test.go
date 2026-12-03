@@ -37,3 +37,21 @@ func TestCacheConcurrentRequests(t *testing.T) {
 		t.Fatal("caller changed cached chunk")
 	}
 }
+
+func TestCacheEvictsLeastRecentlyUsedChunk(t *testing.T) {
+	cache := NewCacheWithCapacity(42, 2)
+	cache.Get(0, 0)
+	cache.Get(1, 0)
+	cache.Get(0, 0) // Make (0, 0) more recent than (1, 0).
+	cache.Get(2, 0)
+
+	if _, exists := cache.chunks[chunkKey{x: 1, z: 0}]; exists {
+		t.Fatal("least recently used chunk was not evicted")
+	}
+	if _, exists := cache.chunks[chunkKey{x: 0, z: 0}]; !exists {
+		t.Fatal("recently used chunk was evicted")
+	}
+	if len(cache.chunks) != 2 {
+		t.Fatalf("cache has %d entries, want capacity 2", len(cache.chunks))
+	}
+}

@@ -20,7 +20,7 @@ import (
 )
 
 type ClientMessage struct {
-	Type    string  `json:"t"`
+	Type    string  `json:"type"`
 	X       float64 `json:"x,omitempty"`
 	Z       float64 `json:"z,omitempty"`
 	Run     bool    `json:"run,omitempty"`
@@ -34,43 +34,43 @@ type ClientMessage struct {
 	Career  string  `json:"career,omitempty"`
 }
 type ChunkMessage struct {
-	Type    string      `json:"t"`
+	Type    string      `json:"type"`
 	CX      int64       `json:"cx"`
 	CZ      int64       `json:"cz"`
 	Heights world.Chunk `json:"h"`
 }
 type WelcomeMessage struct {
-	Type             string               `json:"t"`
+	Type             string               `json:"type"`
 	ID               string               `json:"id"`
 	Chunk            ChunkMessage         `json:"chunk"`
 	Character        *character.Character `json:"character,omitempty"`
 	CharacterOptions character.Options    `json:"character_options"`
 }
 type SnapshotMessage struct {
-	Type     string        `json:"t"`
+	Type     string        `json:"type"`
 	Entities []game.Entity `json:"ents"`
 }
 type ChunkUnloadMessage struct {
-	Type string `json:"t"`
+	Type string `json:"type"`
 	CX   int64  `json:"cx"`
 	CZ   int64  `json:"cz"`
 }
 type CharacterMessage struct {
-	Type      string              `json:"t"`
+	Type      string              `json:"type"`
 	Character character.Character `json:"character"`
 }
 type ErrorMessage struct {
-	Type    string `json:"t"`
+	Type    string `json:"type"`
 	Message string `json:"message"`
 }
 type DialogueMessage struct {
-	Type    string   `json:"t"`
+	Type    string   `json:"type"`
 	Speaker string   `json:"speaker"`
 	Text    string   `json:"text"`
 	Options []string `json:"opts"`
 }
 type DialogueEndMessage struct {
-	Type string `json:"t"`
+	Type string `json:"type"`
 }
 
 // Server handles WebSocket connections, with one reader and one writer each.
@@ -85,12 +85,37 @@ type Server struct {
 	active      int
 	drained     chan struct{}
 	connections map[*websocket.Conn]struct{}
+	sessions    map[string]*websocket.Conn
 }
 
 var upgrader = websocket.Upgrader{} // Default origin check permits same-origin browsers.
 
+func (s *Server) claimSession(id string, conn *websocket.Conn) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closing {
+		return false
+	}
+	if s.sessions == nil {
+		s.sessions = make(map[string]*websocket.Conn)
+	}
+	if _, exists := s.sessions[id]; exists {
+		return false
+	}
+	s.sessions[id] = conn
+	return true
+}
+
+func (s *Server) releaseSession(id string, conn *websocket.Conn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sessions[id] == conn {
+		delete(s.sessions, id)
+	}
+}
+
 // Shutdown rejects new connections, closes upgraded sockets and waits for all
-// handlers, including clients that connected without sending hello.
+// handlers, including clients that connected without sending a join message.
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.mu.Lock()
 	s.closing = true
@@ -154,8 +179,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	defer func() { s.mu.Lock(); delete(s.connections, conn); s.mu.Unlock() }()
 	conn.SetReadLimit(4096)
-	var hello ClientMessage
-	if err := conn.ReadJSON(&hello); err != nil || hello.Type != "hello" {
+	var join ClientMessage
+	if err := conn.ReadJSON(&join); err != nil || (join.Type != "join" && join.Type != "hello") {
 		return
 	}
 	if s.Game == nil || s.Chunks == nil {
@@ -166,10 +191,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	playerID := ""
 	var savedCharacter *character.Character
-	if hello.ID != "" && s.Characters != nil {
-		value, err := s.Characters.Get(r.Context(), hello.ID)
+	if join.ID != "" && s.Characters != nil {
+		value, err := s.Characters.Get(r.Context(), join.ID)
 		if err == nil {
-			playerID = hello.ID
+			playerID = join.ID
 			savedCharacter = &value
 		} else if !errors.Is(err, character.ErrNotFound) {
 			if s.Logger != nil {
@@ -188,17 +213,35 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		playerID = hex.EncodeToString(id[:])
 	}
+	if !s.claimSession(playerID, conn) {
+		if s.Logger != nil {
+			s.Logger.Warn("duplicate player session rejected", "player_id", playerID)
+		}
+		writeDone := make(chan struct{})
+		go func() {
+			defer close(writeDone)
+			_ = conn.SetWriteDeadline(time.Now().Add(time.Second))
+			_ = conn.WriteJSON(ErrorMessage{Type: "error", Message: "character already connected"})
+		}()
+		<-writeDone
+		return
+	}
+	defer s.releaseSession(playerID, conn)
 	updates := make(chan game.WorldUpdate, 1)
 	responses := make(chan any, 8)
 	stop := make(chan struct{})
 	writerDone := make(chan struct{})
 	ready := make(chan struct{})
+	var characterOptions character.Options
+	if s.Characters != nil {
+		characterOptions = s.Characters.Options()
+	}
 	welcome := WelcomeMessage{
 		Type:             "welcome",
 		ID:               playerID,
 		Chunk:            ChunkMessage{Type: "chunk", CX: 0, CZ: 0, Heights: s.Chunks.Get(0, 0)},
 		Character:        savedCharacter,
-		CharacterOptions: character.AvailableOptions(),
+		CharacterOptions: characterOptions,
 	}
 	go func() {
 		defer close(writerDone)
@@ -219,7 +262,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			case <-stop:
 				return
 			case update := <-updates:
-				if err := write(SnapshotMessage{Type: "snap", Entities: update.Entities}); err != nil {
+				if err := write(SnapshotMessage{Type: "state", Entities: update.Entities}); err != nil {
 					return
 				}
 				desiredChunks := make(map[game.ChunkCoord]struct{}, len(update.Chunks))
@@ -257,8 +300,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case <-writerDone:
 		return
 	}
-	s.Game.JoinWithUpdates(playerID, updates)
-	defer s.Game.Leave(playerID)
+	sessionID := s.Game.JoinWithUpdates(playerID, updates)
+	defer s.Game.LeaveSession(playerID, sessionID)
 	send := func(response any) bool {
 		select {
 		case responses <- response:
@@ -274,7 +317,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		for i, option := range node.Options {
 			options[i] = option.Text
 		}
-		return DialogueMessage{Type: "dlg", Speaker: npc.Name, Text: node.Text, Options: options}
+		return DialogueMessage{Type: "dialogue", Speaker: npc.Name, Text: node.Text, Options: options}
 	}
 	for {
 		var msg ClientMessage
@@ -283,7 +326,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		switch msg.Type {
 		case "input":
-			s.Game.Input(playerID, msg.X, msg.Z, msg.Run)
+			s.Game.Input(playerID, sessionID, msg.X, msg.Z, msg.Run)
 		case "create_character":
 			if s.Characters == nil {
 				if !send(ErrorMessage{Type: "error", Message: "character storage is unavailable"}) {
@@ -334,7 +377,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if ended {
-				if !send(DialogueEndMessage{Type: "dlg_end"}) {
+				if !send(DialogueEndMessage{Type: "dialogue_end"}) {
 					return
 				}
 			} else if !send(dialogue(node)) {
