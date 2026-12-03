@@ -62,8 +62,8 @@ func _process(delta: float) -> void:
 		elif player_id == "":
 			status_label.text = "Could not connect. Start the server and restart the viewer."
 	_update_entities_height()
-	camera.position = player_position + Vector3(0, 19, 20)
-	camera.look_at(player_position, Vector3.UP)
+	camera.position = player_position + Vector3(0, 3.5, 7.0)
+	camera.look_at(player_position + Vector3(0, 0.5, -2.0), Vector3.UP)
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
@@ -174,7 +174,8 @@ func _build_chunk_mesh(coord: Vector2i) -> void:
 			var p10 := Vector3(wx + 1, b, wz)
 			var p01 := Vector3(wx, c, wz + 1)
 			var p11 := Vector3(wx + 1, d, wz + 1)
-			for vertex in [p00, p01, p10, p10, p01, p11]:
+			# Godot treats clockwise triangles as front-facing.
+			for vertex in [p00, p10, p01, p10, p11, p01]:
 				surface.add_vertex(vertex)
 			triangles += 2
 	if triangles == 0:
