@@ -49,9 +49,9 @@ type DialogueEndMessage struct {
 
 // Server handles WebSocket connections, with one reader and one writer each.
 type Server struct {
-	Seed   int64
 	Logger *slog.Logger
 	Game   *game.Game
+	Chunks *world.Cache
 }
 
 var upgrader = websocket.Upgrader{} // Default origin check permits same-origin browsers.
@@ -74,18 +74,19 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if s.Game == nil {
+	if s.Game == nil || s.Chunks == nil {
 		if s.Logger != nil {
-			s.Logger.Error("game is not configured")
+			s.Logger.Error("game or chunk cache is not configured")
 		}
 		return
 	}
 	playerID := hex.EncodeToString(id[:])
 	snapshots := make(chan []game.Entity, 1)
+	chunks := make(chan ChunkMessage, 8)
 	stop := make(chan struct{})
 	writerDone := make(chan struct{})
 	ready := make(chan struct{})
-	welcome := WelcomeMessage{Type: "welcome", ID: playerID, Chunk: ChunkMessage{Type: "chunk", Heights: world.GenChunk(s.Seed, 0, 0)}}
+	welcome := WelcomeMessage{Type: "welcome", ID: playerID, Chunk: ChunkMessage{Type: "chunk", Heights: s.Chunks.Get(0, 0)}}
 	go func() {
 		defer close(writerDone)
 		defer conn.Close() // Wake the reader if a write fails.
@@ -107,6 +108,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				if err := write(SnapshotMessage{Type: "snap", Entities: entities}); err != nil {
 					return
 				}
+			case chunk := <-chunks:
+				if err := write(chunk); err != nil {
+					return
+				}
 			}
 		}
 	}()
@@ -123,8 +128,24 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err := conn.ReadJSON(&msg); err != nil {
 			return
 		}
-		if msg.Type == "input" {
+		switch msg.Type {
+		case "input":
 			s.Game.Input(playerID, msg.X, msg.Z)
+		case "chunk":
+			// Restrict coordinates to avoid overflow and unbounded numeric inputs.
+			const maxChunkCoordinate = 1_000_000
+			if msg.CX < -maxChunkCoordinate || msg.CX > maxChunkCoordinate || msg.CZ < -maxChunkCoordinate || msg.CZ > maxChunkCoordinate {
+				return
+			}
+			chunk := ChunkMessage{Type: "chunk", CX: msg.CX, CZ: msg.CZ, Heights: s.Chunks.Get(msg.CX, msg.CZ)}
+			// A client that cannot consume its chunk responses is disconnected.
+			select {
+			case chunks <- chunk:
+			case <-writerDone:
+				return
+			default:
+				return
+			}
 		}
 	}
 }
