@@ -1,0 +1,39 @@
+package world
+
+import (
+	"sync"
+	"testing"
+)
+
+func TestCacheConcurrentRequests(t *testing.T) {
+	cache := NewCache(42)
+	coords := []struct{ x, z int64 }{{0, 0}, {-2, 3}, {5, -1}}
+	want := make([]Chunk, len(coords))
+	for i, p := range coords {
+		want[i] = GenChunk(42, p.x, p.z)
+	}
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < 64; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			for j := 0; j < 4; j++ {
+				idx := (i + j) % len(coords)
+				p := coords[idx]
+				if got := cache.Get(p.x, p.z); got != want[idx] {
+					t.Errorf("wrong chunk at %v", p)
+				}
+			}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	// Callers receive a copy, not mutable access to cached storage.
+	copy := cache.Get(0, 0)
+	copy[0][0] = -1
+	if cache.Get(0, 0) != want[0] {
+		t.Fatal("caller changed cached chunk")
+	}
+}

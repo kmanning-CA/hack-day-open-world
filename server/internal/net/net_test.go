@@ -9,10 +9,11 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/kmanning-CA/hack-day-open-world/server/internal/game"
+	"github.com/kmanning-CA/hack-day-open-world/server/internal/world"
 )
 
 func TestWelcomeAndDisconnect(t *testing.T) {
-	server := httptest.NewServer(&Server{Seed: 42, Game: game.New()})
+	server := httptest.NewServer(&Server{Game: game.New(), Chunks: world.NewCache(42)})
 	defer server.Close()
 	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
 	if err != nil {
@@ -43,7 +44,7 @@ func TestTwoPlayersSeeMovementAndDisconnect(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go g.Run(ctx)
-	server := httptest.NewServer(&Server{Seed: 42, Game: g})
+	server := httptest.NewServer(&Server{Game: g, Chunks: world.NewCache(42)})
 	defer server.Close()
 	connect := func() (*websocket.Conn, WelcomeMessage) {
 		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
@@ -111,5 +112,33 @@ func TestRequiresHello(t *testing.T) {
 	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 	if _, _, err := conn.ReadMessage(); err == nil {
 		t.Fatal("expected connection to close without hello")
+	}
+}
+
+func TestChunkRequest(t *testing.T) {
+	server := httptest.NewServer(&Server{Game: game.New(), Chunks: world.NewCache(42)})
+	defer server.Close()
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	if err := conn.WriteJSON(ClientMessage{Type: "hello"}); err != nil {
+		t.Fatal(err)
+	}
+	var welcome WelcomeMessage
+	if err := conn.ReadJSON(&welcome); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.WriteJSON(ClientMessage{Type: "chunk", CX: -2, CZ: 3}); err != nil {
+		t.Fatal(err)
+	}
+	var chunk ChunkMessage
+	if err := conn.ReadJSON(&chunk); err != nil {
+		t.Fatal(err)
+	}
+	if chunk.Type != "chunk" || chunk.CX != -2 || chunk.CZ != 3 || chunk.Heights != world.GenChunk(42, -2, 3) {
+		t.Fatalf("unexpected chunk response: type=%q coords=(%d,%d)", chunk.Type, chunk.CX, chunk.CZ)
 	}
 }
