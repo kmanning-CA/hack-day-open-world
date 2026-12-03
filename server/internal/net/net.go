@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/kmanning-CA/hack-day-open-world/server/internal/game"
 	"github.com/kmanning-CA/hack-day-open-world/server/internal/world"
 )
 
@@ -32,14 +33,9 @@ type WelcomeMessage struct {
 	ID    string       `json:"id"`
 	Chunk ChunkMessage `json:"chunk"`
 }
-type Entity struct {
-	ID string  `json:"id"`
-	X  float64 `json:"x"`
-	Z  float64 `json:"z"`
-}
 type SnapshotMessage struct {
-	Type     string   `json:"t"`
-	Entities []Entity `json:"ents"`
+	Type     string        `json:"t"`
+	Entities []game.Entity `json:"ents"`
 }
 type DialogueMessage struct {
 	Type    string   `json:"t"`
@@ -55,6 +51,7 @@ type DialogueEndMessage struct {
 type Server struct {
 	Seed   int64
 	Logger *slog.Logger
+	Game   *game.Game
 }
 
 var upgrader = websocket.Upgrader{} // Default origin check permits same-origin browsers.
@@ -66,23 +63,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close()
 	conn.SetReadLimit(4096)
-	out := make(chan any, 8)
-	writerDone := make(chan struct{})
-	go func() {
-		defer close(writerDone)
-		for msg := range out {
-			if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
-				conn.Close()
-				return
-			}
-			if err := conn.WriteJSON(msg); err != nil {
-				conn.Close()
-				return
-			}
-		}
-	}()
-	defer func() { close(out); <-writerDone }()
-
 	var hello ClientMessage
 	if err := conn.ReadJSON(&hello); err != nil || hello.Type != "hello" {
 		return
@@ -94,16 +74,57 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if s.Game == nil {
+		if s.Logger != nil {
+			s.Logger.Error("game is not configured")
+		}
+		return
+	}
+	playerID := hex.EncodeToString(id[:])
+	snapshots := make(chan []game.Entity, 1)
+	stop := make(chan struct{})
+	writerDone := make(chan struct{})
+	ready := make(chan struct{})
+	welcome := WelcomeMessage{Type: "welcome", ID: playerID, Chunk: ChunkMessage{Type: "chunk", Heights: world.GenChunk(s.Seed, 0, 0)}}
+	go func() {
+		defer close(writerDone)
+		defer conn.Close() // Wake the reader if a write fails.
+		write := func(msg any) error {
+			if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				return err
+			}
+			return conn.WriteJSON(msg)
+		}
+		if err := write(welcome); err != nil {
+			return
+		}
+		close(ready)
+		for {
+			select {
+			case <-stop:
+				return
+			case entities := <-snapshots:
+				if err := write(SnapshotMessage{Type: "snap", Entities: entities}); err != nil {
+					return
+				}
+			}
+		}
+	}()
+	defer func() { close(stop); conn.Close(); <-writerDone }()
 	select {
-	case out <- WelcomeMessage{Type: "welcome", ID: hex.EncodeToString(id[:]), Chunk: ChunkMessage{Type: "chunk", Heights: world.GenChunk(s.Seed, 0, 0)}}:
+	case <-ready:
 	case <-writerDone:
 		return
 	}
-	// Future milestones handle the remaining message types here.
+	s.Game.Join(playerID, snapshots)
+	defer s.Game.Leave(playerID)
 	for {
 		var msg ClientMessage
 		if err := conn.ReadJSON(&msg); err != nil {
 			return
+		}
+		if msg.Type == "input" {
+			s.Game.Input(playerID, msg.X, msg.Z)
 		}
 	}
 }
