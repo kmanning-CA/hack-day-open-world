@@ -1,16 +1,18 @@
 package net
 
 import (
+	"context"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/kmanning-CA/hack-day-open-world/server/internal/game"
 )
 
 func TestWelcomeAndDisconnect(t *testing.T) {
-	server := httptest.NewServer(&Server{Seed: 42})
+	server := httptest.NewServer(&Server{Seed: 42, Game: game.New()})
 	defer server.Close()
 	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
 	if err != nil {
@@ -34,6 +36,65 @@ func TestWelcomeAndDisconnect(t *testing.T) {
 	if _, _, err := conn.ReadMessage(); err == nil {
 		t.Fatal("expected server to close")
 	}
+}
+
+func TestTwoPlayersSeeMovementAndDisconnect(t *testing.T) {
+	g := game.New()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go g.Run(ctx)
+	server := httptest.NewServer(&Server{Seed: 42, Game: g})
+	defer server.Close()
+	connect := func() (*websocket.Conn, WelcomeMessage) {
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.WriteJSON(ClientMessage{Type: "hello"}); err != nil {
+			t.Fatal(err)
+		}
+		conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		var welcome WelcomeMessage
+		if err := conn.ReadJSON(&welcome); err != nil {
+			t.Fatal(err)
+		}
+		return conn, welcome
+	}
+	first, a := connect()
+	defer first.Close()
+	second, b := connect()
+	defer second.Close()
+	if err := first.WriteJSON(ClientMessage{Type: "input", X: 1}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor := func(conn *websocket.Conn, predicate func([]game.Entity) bool) {
+		t.Helper()
+		for {
+			var snap SnapshotMessage
+			if err := conn.ReadJSON(&snap); err != nil {
+				t.Fatal(err)
+			}
+			if snap.Type == "snap" && predicate(snap.Entities) {
+				return
+			}
+		}
+	}
+	moving := func(entities []game.Entity) bool {
+		foundA, foundB := false, false
+		for _, e := range entities {
+			if e.ID == a.ID && e.X > 0 {
+				foundA = true
+			}
+			if e.ID == b.ID {
+				foundB = true
+			}
+		}
+		return foundA && foundB
+	}
+	waitFor(first, moving)
+	waitFor(second, moving)
+	first.Close()
+	waitFor(second, func(entities []game.Entity) bool { return len(entities) == 1 && entities[0].ID == b.ID })
 }
 
 func TestRequiresHello(t *testing.T) {
