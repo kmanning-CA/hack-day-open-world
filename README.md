@@ -14,9 +14,13 @@ Clients may request terrain with `{"type":"chunk","cx":0,"cz":0}` when the chunk
 
 The Wanderer (`id: "wanderer"`, `kind: "npc"`) appears in state updates at `(2, 0)`. Within 3 world units, send `{"type":"interact","id":"wanderer"}` to receive `dialogue` with text and options. Reply with `{"type":"choose","opt":0}` using the zero-based option index. An invalid index repeats the current dialogue; a goodbye or a choice made after walking out of range ends it with `dialogue_end`.
 
-## M3 two-player quest
+## Quests and loot
 
-Invite a connected player with `{"type":"party_invite","id":"<player-id>"}`. The target receives `party_invite` with a `party_id`; accept it using `{"type":"party_accept","party_id":"<party-id>"}`. A party has one leader and a maximum of two members in this phase. The leader starts the hardcoded bridge quest with `{"type":"start_quest"}`. Both members receive the same `quest_node` with a `quest_id`, prompt, and two choices. Either member can submit the party's single choice using `{"type":"quest_choice","quest_id":"<quest-id>","choice":0}` (or choice `1`). The first valid submitted choice resolves the decision, and both members receive the same `quest_result`. Disconnecting during a quest cancels it and disbands the party. Voting, one-player parties, three-player parties, JSON-defined quests, and loot are part of M4 and later.
+Invite a connected player with `{"type":"party_invite","id":"<player-id>"}`. The target receives `party_invite` with a `party_id`; accept it using `{"type":"party_accept","party_id":"<party-id>"}` or decline it with `{"type":"party_decline","party_id":"<party-id>"}`. Wait for `party_update` before starting a quest. The leader can invite up to two other players. A connected player can also start a quest alone. Start the default quest with `{"type":"start_quest"}`, or select one with `{"type":"start_quest","definition_id":"bridge_repair"}`.
+
+Party members receive `quest_node` messages with a `quest_id`, `node_id`, prompt, choices, and an `available` flag per choice. Career, age band, and owned-item requirements are checked by the server. Submit an available choice using `{"type":"quest_choice","quest_id":"<quest-id>","node_id":"<node-id>","choice":0}`. Each member votes once at each node; the server waits for all votes, selects the majority choice, and uses the party leader's vote to break a tie. `quest_vote_progress` reports how many votes have arrived. Every terminal node chooses one loot category. The server generates and randomly assigns exactly one item to each member from that category; each member receives their own reward in `quest_result`. Rewards are added to the connected character's runtime inventory. Disconnecting during a quest cancels it and disbands the party.
+
+The default quest graph and loot tables are JSON embedded from `server/internal/quest/data/quests.json` and `loot_tables.json`. To load external files at startup, set both `GAME_QUESTS` and `GAME_LOOT_TABLES` to their paths. The loader rejects malformed graphs, unreachable nodes, cycles, missing loot categories, and decisions without an unrestricted fallback choice.
 
 ## Godot viewer
 

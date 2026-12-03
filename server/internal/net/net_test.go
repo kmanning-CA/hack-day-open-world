@@ -409,7 +409,18 @@ func TestTwoPlayerQuestEndToEnd(t *testing.T) {
 	if invite.From != firstWelcome.ID || invite.PartyID == "" {
 		t.Fatalf("unexpected invite: %+v", invite)
 	}
+	var pending game.PartyEvent
+	if err := readMessageType(first, "party_update", &pending); err != nil {
+		t.Fatal(err)
+	}
 	if err := second.WriteJSON(ClientMessage{Type: "party_accept", PartyID: invite.PartyID}); err != nil {
+		t.Fatal(err)
+	}
+	var firstParty, secondParty game.PartyEvent
+	if err := readMessageType(first, "party_update", &firstParty); err != nil {
+		t.Fatal(err)
+	}
+	if err := readMessageType(second, "party_update", &secondParty); err != nil {
 		t.Fatal(err)
 	}
 	if err := first.WriteJSON(ClientMessage{Type: "start_quest"}); err != nil {
@@ -422,11 +433,14 @@ func TestTwoPlayerQuestEndToEnd(t *testing.T) {
 	if err := readMessageType(second, "quest_node", &secondNode); err != nil {
 		t.Fatal(err)
 	}
-	if firstNode.QuestID == "" || firstNode.QuestID != secondNode.QuestID || len(firstNode.Choices) != 2 {
+	if firstNode.QuestID == "" || firstNode.QuestID != secondNode.QuestID || len(firstNode.Choices) != 5 {
 		t.Fatalf("party members received different quest nodes: %+v and %+v", firstNode, secondNode)
 	}
-	choice := 1
-	if err := second.WriteJSON(ClientMessage{Type: "quest_choice", QuestID: firstNode.QuestID, Choice: &choice}); err != nil {
+	choice := 3
+	if err := second.WriteJSON(ClientMessage{Type: "quest_choice", QuestID: firstNode.QuestID, NodeID: secondNode.NodeID, Choice: &choice}); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.WriteJSON(ClientMessage{Type: "quest_choice", QuestID: firstNode.QuestID, NodeID: firstNode.NodeID, Choice: &choice}); err != nil {
 		t.Fatal(err)
 	}
 	var firstResult, secondResult quest.Event
@@ -436,7 +450,7 @@ func TestTwoPlayerQuestEndToEnd(t *testing.T) {
 	if err := readMessageType(second, "quest_result", &secondResult); err != nil {
 		t.Fatal(err)
 	}
-	if firstResult.Outcome != "ferry_built" || secondResult.Outcome != firstResult.Outcome {
+	if firstResult.Outcome != "ferry_built" || secondResult.Outcome != firstResult.Outcome || len(firstResult.Loot) != 1 || len(secondResult.Loot) != 1 || firstResult.Loot[0].Category != secondResult.Loot[0].Category {
 		t.Fatalf("party members received different quest results: %+v and %+v", firstResult, secondResult)
 	}
 }
