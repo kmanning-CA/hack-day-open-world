@@ -131,14 +131,14 @@ func TestChunkRequest(t *testing.T) {
 	if err := conn.ReadJSON(&welcome); err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.WriteJSON(ClientMessage{Type: "chunk", CX: -2, CZ: 3}); err != nil {
+	if err := conn.WriteJSON(ClientMessage{Type: "chunk", CX: -1, CZ: 1}); err != nil {
 		t.Fatal(err)
 	}
 	var chunk ChunkMessage
 	if err := conn.ReadJSON(&chunk); err != nil {
 		t.Fatal(err)
 	}
-	if chunk.Type != "chunk" || chunk.CX != -2 || chunk.CZ != 3 || chunk.Heights != world.GenChunk(42, -2, 3) {
+	if chunk.Type != "chunk" || chunk.CX != -1 || chunk.CZ != 1 || chunk.Heights != world.GenChunk(42, -1, 1) {
 		t.Fatalf("unexpected chunk response: type=%q coords=(%d,%d)", chunk.Type, chunk.CX, chunk.CZ)
 	}
 }
