@@ -4,8 +4,11 @@ package character
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -29,23 +32,40 @@ type Options struct {
 	Careers  []string `json:"careers"`
 }
 
-var genders = []string{"female", "male", "nonbinary"}
-var ageBands = []string{"10-18", "18-30", "50-70"}
-var careers = []string{"blacksmith", "carpenter"}
-
-func AvailableOptions() Options {
-	return Options{
-		Genders:  append([]string(nil), genders...),
-		AgeBands: append([]string(nil), ageBands...),
-		Careers:  append([]string(nil), careers...),
+func LoadOptions(path string) (Options, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return Options{}, fmt.Errorf("open character options: %w", err)
 	}
+	defer file.Close()
+	decoder := json.NewDecoder(file)
+	decoder.DisallowUnknownFields()
+	var options Options
+	if err := decoder.Decode(&options); err != nil {
+		return Options{}, fmt.Errorf("decode character options: %w", err)
+	}
+	var extra any
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return Options{}, errors.New("character options must contain one JSON object")
+		}
+		return Options{}, fmt.Errorf("decode character options: %w", err)
+	}
+	if err := options.Validate(); err != nil {
+		return Options{}, fmt.Errorf("invalid character options: %w", err)
+	}
+	return cloneOptions(options), nil
 }
 
 type Store struct {
-	db *sql.DB
+	db      *sql.DB
+	options Options
 }
 
-func Open(path string) (*Store, error) {
+func Open(path string, options Options) (*Store, error) {
+	if err := options.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid character options: %w", err)
+	}
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		return nil, fmt.Errorf("open character database: %w", err)
@@ -67,14 +87,16 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("create character schema: %w", err)
 	}
-	return &Store{db: db}, nil
+	return &Store{db: db, options: cloneOptions(options)}, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
 
+func (s *Store) Options() Options { return cloneOptions(s.options) }
+
 func (s *Store) Create(ctx context.Context, value Character) error {
 	value.Name = strings.TrimSpace(value.Name)
-	if err := Validate(value); err != nil {
+	if err := s.options.ValidateCharacter(value); err != nil {
 		return err
 	}
 	_, err := s.db.ExecContext(ctx,
@@ -101,7 +123,7 @@ func (s *Store) Get(ctx context.Context, id string) (Character, error) {
 	return value, nil
 }
 
-func Validate(value Character) error {
+func (o Options) ValidateCharacter(value Character) error {
 	if value.ID == "" {
 		return errors.New("character ID is required")
 	}
@@ -114,16 +136,51 @@ func Validate(value Character) error {
 			return errors.New("name cannot contain control characters")
 		}
 	}
-	if !oneOf(value.Gender, genders) {
-		return errors.New("gender must be female, male, or nonbinary")
+	if !oneOf(value.Gender, o.Genders) {
+		return fmt.Errorf("gender must be one of: %s", strings.Join(o.Genders, ", "))
 	}
-	if !oneOf(value.AgeBand, ageBands) {
-		return errors.New("age band must be 10-18, 18-30, or 50-70")
+	if !oneOf(value.AgeBand, o.AgeBands) {
+		return fmt.Errorf("age band must be one of: %s", strings.Join(o.AgeBands, ", "))
 	}
-	if !oneOf(value.Career, careers) {
-		return errors.New("career must be blacksmith or carpenter")
+	if !oneOf(value.Career, o.Careers) {
+		return fmt.Errorf("career must be one of: %s", strings.Join(o.Careers, ", "))
 	}
 	return nil
+}
+
+func (o Options) Validate() error {
+	if err := validateChoices("genders", o.Genders); err != nil {
+		return err
+	}
+	if err := validateChoices("age bands", o.AgeBands); err != nil {
+		return err
+	}
+	return validateChoices("careers", o.Careers)
+}
+
+func validateChoices(name string, choices []string) error {
+	if len(choices) == 0 {
+		return fmt.Errorf("%s cannot be empty", name)
+	}
+	seen := make(map[string]struct{}, len(choices))
+	for _, choice := range choices {
+		if strings.TrimSpace(choice) == "" || choice != strings.TrimSpace(choice) {
+			return fmt.Errorf("%s must contain non-empty trimmed values", name)
+		}
+		if _, exists := seen[choice]; exists {
+			return fmt.Errorf("%s contains duplicate value %q", name, choice)
+		}
+		seen[choice] = struct{}{}
+	}
+	return nil
+}
+
+func cloneOptions(options Options) Options {
+	return Options{
+		Genders:  append([]string(nil), options.Genders...),
+		AgeBands: append([]string(nil), options.AgeBands...),
+		Careers:  append([]string(nil), options.Careers...),
+	}
 }
 
 func oneOf(value string, choices []string) bool {

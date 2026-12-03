@@ -12,14 +12,14 @@ func _check() -> void:
 		quit(1)
 		return
 	var start_x: float = viewer.player_position.x
-	viewer._send({"t": "input", "x": 1, "z": 0})
+	viewer._send({"type": "input", "x": 1, "z": 0})
 	await create_timer(0.5).timeout
-	viewer._send({"t": "input", "x": 0, "z": 0})
+	viewer._send({"type": "input", "x": 0, "z": 0})
 	if viewer.player_position.x <= start_x:
 		printerr("Viewer did not receive movement snapshots")
 		quit(1)
 		return
-	viewer._send({"t": "interact", "id": "wanderer"})
+	viewer._send({"type": "interact", "id": "wanderer"})
 	await create_timer(0.5).timeout
 	if not viewer.dialogue_panel.visible:
 		printerr("Viewer did not receive NPC dialogue")

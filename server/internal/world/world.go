@@ -22,10 +22,6 @@ func deterministicMix(seed, ix, iz int64) int64 {
 	return int64(h.Sum64())
 }
 
-func normalize(bits int64) float64 {
-	return float64(bits%1000) / 1000.0
-}
-
 func height(seed int64, x, z float64) float64 {
 	x0 := int64(math.Floor(x))
 	z0 := int64(math.Floor(z))

@@ -11,9 +11,9 @@ func TestMovementAndSlowClient(t *testing.T) {
 	g := New()
 	fast := make(chan []Entity, 2)
 	slow := make(chan []Entity, 1)
-	g.Join("fast", fast)
+	fastSession := g.Join("fast", fast)
 	g.Join("slow", slow)
-	g.Input("fast", 3, 4, false)
+	g.Input("fast", fastSession, 3, 4, false)
 	g.tick()
 	g.tick() // slow's full queue must not block the second tick.
 	<-fast
@@ -31,7 +31,7 @@ func TestMovementAndSlowClient(t *testing.T) {
 		t.Fatal("moving player missing from snapshot")
 	}
 	g.Leave("slow")
-	g.Input("fast", 0, 0, false)
+	g.Input("fast", fastSession, 0, 0, false)
 	g.tick()
 	if got := <-fast; len(got) != 2 || got[0].ID != npc.ID || got[1].ID != "fast" {
 		t.Fatalf("unexpected players: %+v", got)
@@ -40,7 +40,7 @@ func TestMovementAndSlowClient(t *testing.T) {
 
 func TestDialogueDistanceAndPlayerState(t *testing.T) {
 	g := New()
-	g.Join("a", make(chan []Entity, 1))
+	aSession := g.Join("a", make(chan []Entity, 1))
 	g.Join("b", make(chan []Entity, 1))
 	if _, ok := g.Interact("a", "other"); ok {
 		t.Fatal("unknown NPC accepted")
@@ -51,7 +51,7 @@ func TestDialogueDistanceAndPlayerState(t *testing.T) {
 	if _, _, ok := g.Choose("b", 0); ok {
 		t.Fatal("another player inherited a conversation")
 	}
-	g.Input("a", -1, 0, false)
+	g.Input("a", aSession, -1, 0, false)
 	for i := 0; i < 16; i++ {
 		g.tick()
 	}
@@ -63,5 +63,21 @@ func TestDialogueDistanceAndPlayerState(t *testing.T) {
 	}
 	if _, _, ok := g.Choose("a", 0); ok {
 		t.Fatal("conversation remained active")
+	}
+}
+
+func TestQueuedInputFromPreviousSessionIsIgnored(t *testing.T) {
+	g := New()
+	oldSession := g.JoinWithUpdates("player", make(chan WorldUpdate, 1))
+	g.Input("player", oldSession, 1, 0, false)
+	g.LeaveSession("player", oldSession)
+	newUpdates := make(chan WorldUpdate, 1)
+	g.JoinWithUpdates("player", newUpdates)
+	g.tick()
+	update := <-newUpdates
+	for _, entity := range update.Entities {
+		if entity.ID == "player" && (entity.X != 0 || entity.Z != 0) {
+			t.Fatalf("stale input moved the rejoined player: %+v", entity)
+		}
 	}
 }

@@ -47,7 +47,7 @@ func _process(_delta: float) -> void:
 	if state == WebSocketPeer.STATE_OPEN:
 		if not connected:
 			connected = true
-			_send({"t": "hello"})
+			_send({"type": "join"})
 		while socket.get_available_packet_count() > 0:
 			var parsed = JSON.parse_string(socket.get_packet().get_string_from_utf8())
 			if parsed is Dictionary:
@@ -67,7 +67,7 @@ func _process(_delta: float) -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode == KEY_E and connected:
-			_send({"t": "interact", "id": "wanderer"})
+			_send({"type": "interact", "id": "wanderer"})
 		elif event.keycode == KEY_ESCAPE:
 			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 			get_viewport().set_input_as_handled()
@@ -108,14 +108,14 @@ func _send_input() -> void:
 		-sin(camera_yaw) * local_direction.x + cos(camera_yaw) * local_direction.y
 	)
 	if not input_sent or direction != last_input or running != last_running:
-		_send({"t": "input", "x": direction.x, "z": direction.y, "run": running})
+		_send({"type": "input", "x": direction.x, "z": direction.y, "run": running})
 		last_input = direction
 		last_running = running
 		input_sent = true
 
 
 func _handle_message(message: Dictionary) -> void:
-	match message.get("t", ""):
+	match message.get("type", ""):
 		"welcome":
 			player_id = str(message.get("id", ""))
 			status_label.text = "WASD / arrows: move   |   E: talk   |   Click: capture mouse   |   Esc: release"
@@ -124,11 +124,11 @@ func _handle_message(message: Dictionary) -> void:
 			_store_chunk(message)
 		"chunk_unload":
 			_unload_chunk(message)
-		"snap":
+		"state":
 			_update_snapshot(message.get("ents", []))
-		"dlg":
+		"dialogue":
 			_show_dialogue(message)
-		"dlg_end":
+		"dialogue_end":
 			dialogue_panel.hide()
 
 
@@ -278,7 +278,7 @@ func _show_dialogue(message: Dictionary) -> void:
 
 
 func _choose(index: int) -> void:
-	_send({"t": "choose", "opt": index})
+	_send({"type": "choose", "opt": index})
 
 
 func _build_scene() -> void:
