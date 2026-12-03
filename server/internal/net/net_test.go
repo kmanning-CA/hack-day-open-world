@@ -12,6 +12,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/kmanning-CA/hack-day-open-world/server/internal/character"
 	"github.com/kmanning-CA/hack-day-open-world/server/internal/game"
+	"github.com/kmanning-CA/hack-day-open-world/server/internal/quest"
 	"github.com/kmanning-CA/hack-day-open-world/server/internal/world"
 )
 
@@ -367,6 +368,76 @@ func TestDuplicateCharacterSessionIsRejected(t *testing.T) {
 	handler.mu.Unlock()
 	if activeConn == nil {
 		t.Fatal("duplicate login displaced the active session")
+	}
+}
+
+func TestTwoPlayerQuestEndToEnd(t *testing.T) {
+	handler := &Server{Game: game.New(), Chunks: world.NewCache(42)}
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	url := "ws" + strings.TrimPrefix(server.URL, "http")
+	connect := func() (*websocket.Conn, WelcomeMessage) {
+		t.Helper()
+		conn, _, err := websocket.DefaultDialer.Dial(url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+		if err := conn.WriteJSON(ClientMessage{Type: "join"}); err != nil {
+			conn.Close()
+			t.Fatal(err)
+		}
+		var welcome WelcomeMessage
+		if err := conn.ReadJSON(&welcome); err != nil {
+			conn.Close()
+			t.Fatal(err)
+		}
+		return conn, welcome
+	}
+	first, firstWelcome := connect()
+	defer first.Close()
+	second, secondWelcome := connect()
+	defer second.Close()
+
+	if err := first.WriteJSON(ClientMessage{Type: "party_invite", ID: secondWelcome.ID}); err != nil {
+		t.Fatal(err)
+	}
+	var invite game.PartyEvent
+	if err := readMessageType(second, "party_invite", &invite); err != nil {
+		t.Fatal(err)
+	}
+	if invite.From != firstWelcome.ID || invite.PartyID == "" {
+		t.Fatalf("unexpected invite: %+v", invite)
+	}
+	if err := second.WriteJSON(ClientMessage{Type: "party_accept", PartyID: invite.PartyID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.WriteJSON(ClientMessage{Type: "start_quest"}); err != nil {
+		t.Fatal(err)
+	}
+	var firstNode, secondNode quest.Event
+	if err := readMessageType(first, "quest_node", &firstNode); err != nil {
+		t.Fatal(err)
+	}
+	if err := readMessageType(second, "quest_node", &secondNode); err != nil {
+		t.Fatal(err)
+	}
+	if firstNode.QuestID == "" || firstNode.QuestID != secondNode.QuestID || len(firstNode.Choices) != 2 {
+		t.Fatalf("party members received different quest nodes: %+v and %+v", firstNode, secondNode)
+	}
+	choice := 1
+	if err := second.WriteJSON(ClientMessage{Type: "quest_choice", QuestID: firstNode.QuestID, Choice: &choice}); err != nil {
+		t.Fatal(err)
+	}
+	var firstResult, secondResult quest.Event
+	if err := readMessageType(first, "quest_result", &firstResult); err != nil {
+		t.Fatal(err)
+	}
+	if err := readMessageType(second, "quest_result", &secondResult); err != nil {
+		t.Fatal(err)
+	}
+	if firstResult.Outcome != "ferry_built" || secondResult.Outcome != firstResult.Outcome {
+		t.Fatalf("party members received different quest results: %+v and %+v", firstResult, secondResult)
 	}
 }
 
