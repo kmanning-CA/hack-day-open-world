@@ -8,11 +8,13 @@ import (
 	"time"
 
 	"github.com/kmanning-CA/hack-day-open-world/server/internal/npc"
+	"github.com/kmanning-CA/hack-day-open-world/server/internal/world"
 )
 
 const TickInterval = 50 * time.Millisecond
-const Speed = 4.5 // world units per second while walking
-const RunSpeed = 7.0 // world units per second while running
+const Speed = 4.5        // world units per second while walking
+const RunSpeed = 7.0     // world units per second while running
+const AOIChunkRadius = 1 // Stream the player's chunk and its eight neighbors.
 
 type Entity struct {
 	ID   string  `json:"id"`
@@ -21,11 +23,24 @@ type Entity struct {
 	Z    float64 `json:"z"`
 }
 
+// ChunkCoord identifies a terrain chunk in the player's area of interest.
+type ChunkCoord struct {
+	X int64 `json:"x"`
+	Z int64 `json:"z"`
+}
+
+// WorldUpdate is the authoritative view for one player at a tick.
+type WorldUpdate struct {
+	Entities []Entity
+	Chunks   []ChunkCoord
+}
+
 type player struct {
 	entity       Entity
 	x, z         float64
 	running      bool
 	snapshots    chan<- []Entity
+	updates      chan<- WorldUpdate
 	conversation npc.Conversation
 }
 
@@ -43,10 +58,33 @@ func (g *Game) Join(id string, snapshots chan<- []Entity) {
 	g.players[id] = &player{entity: Entity{ID: id, Kind: "player"}, snapshots: snapshots}
 }
 
+// JoinWithUpdates subscribes a connection to its filtered world view.
+func (g *Game) JoinWithUpdates(id string, updates chan<- WorldUpdate) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.players[id] = &player{entity: Entity{ID: id, Kind: "player"}, updates: updates}
+}
+
 func (g *Game) Leave(id string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	delete(g.players, id)
+}
+
+// InAreaOfInterest reports whether a chunk is inside the player's streamed view.
+func (g *Game) InAreaOfInterest(id string, cx, cz int64) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	p := g.players[id]
+	if p == nil {
+		return false
+	}
+	for _, coord := range nearbyChunks(p.entity.X, p.entity.Z) {
+		if coord.X == cx && coord.Z == cz {
+			return true
+		}
+	}
+	return false
 }
 
 // Interact starts a conversation only when the player is close to the NPC.
@@ -109,11 +147,59 @@ func (g *Game) tick() {
 		entities = append(entities, p.entity)
 	}
 	for _, p := range g.players {
-		select {
-		case p.snapshots <- entities:
-		default:
+		coords := nearbyChunks(p.entity.X, p.entity.Z)
+		visible := make([]Entity, 0, len(entities))
+		for _, entity := range entities {
+			if inChunkArea(entity.X, entity.Z, coords) {
+				visible = append(visible, entity)
+			}
+		}
+		if p.updates != nil {
+			update := WorldUpdate{Entities: visible, Chunks: coords}
+			select {
+			case p.updates <- update:
+			default:
+				// Keep only the newest view if a client falls behind.
+				select {
+				case <-p.updates:
+				default:
+				}
+				select {
+				case p.updates <- update:
+				default:
+				}
+			}
+		}
+		if p.snapshots != nil {
+			select {
+			case p.snapshots <- visible:
+			default:
+			}
 		}
 	}
+}
+
+func nearbyChunks(x, z float64) []ChunkCoord {
+	cx := int64(math.Floor(x / world.ChunkSize))
+	cz := int64(math.Floor(z / world.ChunkSize))
+	coords := make([]ChunkCoord, 0, (AOIChunkRadius*2+1)*(AOIChunkRadius*2+1))
+	for dz := -AOIChunkRadius; dz <= AOIChunkRadius; dz++ {
+		for dx := -AOIChunkRadius; dx <= AOIChunkRadius; dx++ {
+			coords = append(coords, ChunkCoord{X: cx + int64(dx), Z: cz + int64(dz)})
+		}
+	}
+	return coords
+}
+
+func inChunkArea(x, z float64, coords []ChunkCoord) bool {
+	cx := int64(math.Floor(x / world.ChunkSize))
+	cz := int64(math.Floor(z / world.ChunkSize))
+	for _, coord := range coords {
+		if coord.X == cx && coord.Z == cz {
+			return true
+		}
+	}
+	return false
 }
 
 // Run stops its ticker when ctx is cancelled.

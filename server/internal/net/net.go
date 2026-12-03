@@ -41,6 +41,11 @@ type SnapshotMessage struct {
 	Type     string        `json:"t"`
 	Entities []game.Entity `json:"ents"`
 }
+type ChunkUnloadMessage struct {
+	Type string `json:"t"`
+	CX   int64  `json:"cx"`
+	CZ   int64  `json:"cz"`
+}
 type DialogueMessage struct {
 	Type    string   `json:"t"`
 	Speaker string   `json:"speaker"`
@@ -149,12 +154,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	playerID := hex.EncodeToString(id[:])
-	snapshots := make(chan []game.Entity, 1)
+	updates := make(chan game.WorldUpdate, 1)
 	responses := make(chan any, 8)
 	stop := make(chan struct{})
 	writerDone := make(chan struct{})
 	ready := make(chan struct{})
-	welcome := WelcomeMessage{Type: "welcome", ID: playerID, Chunk: ChunkMessage{Type: "chunk", Heights: s.Chunks.Get(0, 0)}}
+	welcome := WelcomeMessage{Type: "welcome", ID: playerID, Chunk: ChunkMessage{Type: "chunk", CX: 0, CZ: 0, Heights: s.Chunks.Get(0, 0)}}
 	go func() {
 		defer close(writerDone)
 		defer conn.Close() // Wake the reader if a write fails.
@@ -168,13 +173,36 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		close(ready)
+		loadedChunks := map[game.ChunkCoord]struct{}{{X: 0, Z: 0}: {}}
 		for {
 			select {
 			case <-stop:
 				return
-			case entities := <-snapshots:
-				if err := write(SnapshotMessage{Type: "snap", Entities: entities}); err != nil {
+			case update := <-updates:
+				if err := write(SnapshotMessage{Type: "snap", Entities: update.Entities}); err != nil {
 					return
+				}
+				desiredChunks := make(map[game.ChunkCoord]struct{}, len(update.Chunks))
+				for _, coord := range update.Chunks {
+					desiredChunks[coord] = struct{}{}
+				}
+				for coord := range loadedChunks {
+					if _, wanted := desiredChunks[coord]; !wanted {
+						if err := write(ChunkUnloadMessage{Type: "chunk_unload", CX: coord.X, CZ: coord.Z}); err != nil {
+							return
+						}
+						delete(loadedChunks, coord)
+					}
+				}
+				for coord := range desiredChunks {
+					if _, loaded := loadedChunks[coord]; loaded {
+						continue
+					}
+					chunk := ChunkMessage{Type: "chunk", CX: coord.X, CZ: coord.Z, Heights: s.Chunks.Get(coord.X, coord.Z)}
+					if err := write(chunk); err != nil {
+						return
+					}
+					loadedChunks[coord] = struct{}{}
 				}
 			case response := <-responses:
 				if err := write(response); err != nil {
@@ -189,7 +217,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case <-writerDone:
 		return
 	}
-	s.Game.Join(playerID, snapshots)
+	s.Game.JoinWithUpdates(playerID, updates)
 	defer s.Game.Leave(playerID)
 	send := func(response any) bool {
 		select {
@@ -221,6 +249,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			const maxChunkCoordinate = 1_000_000
 			if msg.CX < -maxChunkCoordinate || msg.CX > maxChunkCoordinate || msg.CZ < -maxChunkCoordinate || msg.CZ > maxChunkCoordinate {
 				return
+			}
+			if !s.Game.InAreaOfInterest(playerID, msg.CX, msg.CZ) {
+				continue
 			}
 			chunk := ChunkMessage{Type: "chunk", CX: msg.CX, CZ: msg.CZ, Heights: s.Chunks.Get(msg.CX, msg.CZ)}
 			// A client that cannot consume its chunk responses is disconnected.

@@ -12,15 +12,12 @@ var socket := WebSocketPeer.new()
 var connected := false
 var player_id := ""
 var chunks := {}
-var requested := {}
-var request_queue: Array[Vector2i] = []
 var chunk_nodes := {}
 var entity_nodes := {}
 var player_position := Vector3.ZERO
 var last_input := Vector2.ZERO
 var last_running := false
 var input_sent := false
-var request_timer := 0.0
 var camera_yaw := 0.0
 var camera_pitch := deg_to_rad(18.435)
 
@@ -44,7 +41,7 @@ func _ready() -> void:
 		status_label.text = "Connecting to the world..."
 
 
-func _process(delta: float) -> void:
+func _process(_delta: float) -> void:
 	socket.poll()
 	var state := socket.get_ready_state()
 	if state == WebSocketPeer.STATE_OPEN:
@@ -57,12 +54,6 @@ func _process(delta: float) -> void:
 				_handle_message(parsed)
 		if player_id != "":
 			_send_input()
-			_queue_nearby_chunks()
-			request_timer -= delta
-			if request_timer <= 0.0 and not request_queue.is_empty():
-				var coord: Vector2i = request_queue.pop_front()
-				_send({"t": "chunk", "cx": coord.x, "cz": coord.y})
-				request_timer = 0.15
 	elif state == WebSocketPeer.STATE_CLOSED:
 		if connected:
 			status_label.text = "Disconnected from server. Restart the viewer to reconnect."
@@ -131,23 +122,14 @@ func _handle_message(message: Dictionary) -> void:
 			_store_chunk(message.get("chunk", {}))
 		"chunk":
 			_store_chunk(message)
+		"chunk_unload":
+			_unload_chunk(message)
 		"snap":
 			_update_snapshot(message.get("ents", []))
 		"dlg":
 			_show_dialogue(message)
 		"dlg_end":
 			dialogue_panel.hide()
-
-
-func _queue_nearby_chunks() -> void:
-	var cx := floori(player_position.x / CHUNK_SIZE)
-	var cz := floori(player_position.z / CHUNK_SIZE)
-	for dz in range(-1, 2):
-		for dx in range(-1, 2):
-			var coord := Vector2i(cx + dx, cz + dz)
-			if not requested.has(coord) and not chunks.has(coord):
-				requested[coord] = true
-				request_queue.append(coord)
 
 
 func _store_chunk(message: Dictionary) -> void:
@@ -159,8 +141,20 @@ func _store_chunk(message: Dictionary) -> void:
 			return
 	var coord := Vector2i(int(message.get("cx", 0)), int(message.get("cz", 0)))
 	chunks[coord] = heights
-	requested[coord] = true
 	# A new chunk supplies the east/south border samples for its neighbors.
+	for dz in range(-1, 1):
+		for dx in range(-1, 1):
+			var neighbor := coord + Vector2i(dx, dz)
+			if chunks.has(neighbor):
+				_build_chunk_mesh(neighbor)
+
+
+func _unload_chunk(message: Dictionary) -> void:
+	var coord := Vector2i(int(message.get("cx", 0)), int(message.get("cz", 0)))
+	chunks.erase(coord)
+	if chunk_nodes.has(coord):
+		chunk_nodes[coord].queue_free()
+		chunk_nodes.erase(coord)
 	for dz in range(-1, 1):
 		for dx in range(-1, 1):
 			var neighbor := coord + Vector2i(dx, dz)
@@ -214,6 +208,9 @@ func _build_chunk_mesh(coord: Vector2i) -> void:
 				surface.add_vertex(vertex)
 			triangles += 2
 	if triangles == 0:
+		if chunk_nodes.has(coord):
+			chunk_nodes[coord].queue_free()
+			chunk_nodes.erase(coord)
 		return
 	surface.generate_normals()
 	var mesh := surface.commit()
