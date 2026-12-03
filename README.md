@@ -2,7 +2,9 @@
 
 ## Server
 
-From the `server` directory, run `go run ./cmd/server`. The WebSocket endpoint is `ws://localhost:8080/ws`. Connect with `websocat ws://localhost:8080/ws` and send `{"t":"hello"}` to receive a `welcome` message containing your ID and starting chunk.
+From the `server` directory, run `go run ./cmd/server`. The WebSocket endpoint is `ws://localhost:8080/ws`. Connect with `websocat ws://localhost:8080/ws` and send `{"t":"hello"}` to receive a `welcome` message containing your ID, starting chunk, and available character choices. Characters are stored in `world.db`; set `GAME_DB` to use a different SQLite path.
+
+Create a character by sending `{"t":"create_character","name":"Ada","gender":"female","age_band":"18-30","career":"blacksmith"}`. Valid genders are `female`, `male`, and `nonbinary`; age bands are `10-18`, `18-30`, and `50-70`; careers are `blacksmith` and `carpenter`. The server responds with `character_created`, or `error` when a choice is invalid. Save the welcome `id` and include it in a later hello, such as `{"t":"hello","id":"<saved-id>"}`, to load the persisted character in the next session.
 
 Press Ctrl+C in the server terminal to stop it. The server closes connected clients and waits for the game loop and connection handlers to finish.
 

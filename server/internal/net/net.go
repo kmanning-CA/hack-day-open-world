@@ -5,26 +5,33 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/kmanning-CA/hack-day-open-world/server/internal/character"
 	"github.com/kmanning-CA/hack-day-open-world/server/internal/game"
 	"github.com/kmanning-CA/hack-day-open-world/server/internal/npc"
 	"github.com/kmanning-CA/hack-day-open-world/server/internal/world"
 )
 
 type ClientMessage struct {
-	Type string  `json:"t"`
-	X    float64 `json:"x,omitempty"`
-	Z    float64 `json:"z,omitempty"`
-	Run  bool    `json:"run,omitempty"`
-	CX   int64   `json:"cx,omitempty"`
-	CZ   int64   `json:"cz,omitempty"`
-	ID   string  `json:"id,omitempty"`
-	Opt  *int    `json:"opt,omitempty"`
+	Type    string  `json:"t"`
+	X       float64 `json:"x,omitempty"`
+	Z       float64 `json:"z,omitempty"`
+	Run     bool    `json:"run,omitempty"`
+	CX      int64   `json:"cx,omitempty"`
+	CZ      int64   `json:"cz,omitempty"`
+	ID      string  `json:"id,omitempty"`
+	Opt     *int    `json:"opt,omitempty"`
+	Name    string  `json:"name,omitempty"`
+	Gender  string  `json:"gender,omitempty"`
+	AgeBand string  `json:"age_band,omitempty"`
+	Career  string  `json:"career,omitempty"`
 }
 type ChunkMessage struct {
 	Type    string      `json:"t"`
@@ -33,9 +40,11 @@ type ChunkMessage struct {
 	Heights world.Chunk `json:"h"`
 }
 type WelcomeMessage struct {
-	Type  string       `json:"t"`
-	ID    string       `json:"id"`
-	Chunk ChunkMessage `json:"chunk"`
+	Type             string               `json:"t"`
+	ID               string               `json:"id"`
+	Chunk            ChunkMessage         `json:"chunk"`
+	Character        *character.Character `json:"character,omitempty"`
+	CharacterOptions character.Options    `json:"character_options"`
 }
 type SnapshotMessage struct {
 	Type     string        `json:"t"`
@@ -45,6 +54,14 @@ type ChunkUnloadMessage struct {
 	Type string `json:"t"`
 	CX   int64  `json:"cx"`
 	CZ   int64  `json:"cz"`
+}
+type CharacterMessage struct {
+	Type      string              `json:"t"`
+	Character character.Character `json:"character"`
+}
+type ErrorMessage struct {
+	Type    string `json:"t"`
+	Message string `json:"message"`
 }
 type DialogueMessage struct {
 	Type    string   `json:"t"`
@@ -58,9 +75,10 @@ type DialogueEndMessage struct {
 
 // Server handles WebSocket connections, with one reader and one writer each.
 type Server struct {
-	Logger *slog.Logger
-	Game   *game.Game
-	Chunks *world.Cache
+	Logger     *slog.Logger
+	Game       *game.Game
+	Chunks     *world.Cache
+	Characters *character.Store
 
 	mu          sync.Mutex
 	closing     bool
@@ -140,26 +158,48 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err := conn.ReadJSON(&hello); err != nil || hello.Type != "hello" {
 		return
 	}
-	var id [16]byte
-	if _, err := rand.Read(id[:]); err != nil {
-		if s.Logger != nil {
-			s.Logger.Error("generate player ID", "error", err)
-		}
-		return
-	}
 	if s.Game == nil || s.Chunks == nil {
 		if s.Logger != nil {
 			s.Logger.Error("game or chunk cache is not configured")
 		}
 		return
 	}
-	playerID := hex.EncodeToString(id[:])
+	playerID := ""
+	var savedCharacter *character.Character
+	if hello.ID != "" && s.Characters != nil {
+		value, err := s.Characters.Get(r.Context(), hello.ID)
+		if err == nil {
+			playerID = hello.ID
+			savedCharacter = &value
+		} else if !errors.Is(err, character.ErrNotFound) {
+			if s.Logger != nil {
+				s.Logger.Error("load character", "error", err)
+			}
+			return
+		}
+	}
+	if playerID == "" {
+		var id [16]byte
+		if _, err := rand.Read(id[:]); err != nil {
+			if s.Logger != nil {
+				s.Logger.Error("generate player ID", "error", err)
+			}
+			return
+		}
+		playerID = hex.EncodeToString(id[:])
+	}
 	updates := make(chan game.WorldUpdate, 1)
 	responses := make(chan any, 8)
 	stop := make(chan struct{})
 	writerDone := make(chan struct{})
 	ready := make(chan struct{})
-	welcome := WelcomeMessage{Type: "welcome", ID: playerID, Chunk: ChunkMessage{Type: "chunk", CX: 0, CZ: 0, Heights: s.Chunks.Get(0, 0)}}
+	welcome := WelcomeMessage{
+		Type:             "welcome",
+		ID:               playerID,
+		Chunk:            ChunkMessage{Type: "chunk", CX: 0, CZ: 0, Heights: s.Chunks.Get(0, 0)},
+		Character:        savedCharacter,
+		CharacterOptions: character.AvailableOptions(),
+	}
 	go func() {
 		defer close(writerDone)
 		defer conn.Close() // Wake the reader if a write fails.
@@ -244,6 +284,29 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		switch msg.Type {
 		case "input":
 			s.Game.Input(playerID, msg.X, msg.Z, msg.Run)
+		case "create_character":
+			if s.Characters == nil {
+				if !send(ErrorMessage{Type: "error", Message: "character storage is unavailable"}) {
+					return
+				}
+				continue
+			}
+			value := character.Character{
+				ID:      playerID,
+				Name:    strings.TrimSpace(msg.Name),
+				Gender:  msg.Gender,
+				AgeBand: msg.AgeBand,
+				Career:  msg.Career,
+			}
+			if err := s.Characters.Create(r.Context(), value); err != nil {
+				if !send(ErrorMessage{Type: "error", Message: err.Error()}) {
+					return
+				}
+				continue
+			}
+			if !send(CharacterMessage{Type: "character_created", Character: value}) {
+				return
+			}
 		case "chunk":
 			// Restrict coordinates to avoid overflow and unbounded numeric inputs.
 			const maxChunkCoordinate = 1_000_000
