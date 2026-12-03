@@ -11,7 +11,8 @@ import (
 )
 
 const TickInterval = 50 * time.Millisecond
-const Speed = 4.0 // world units per second
+const Speed = 4.5 // world units per second while walking
+const RunSpeed = 7.0 // world units per second while running
 
 type Entity struct {
 	ID   string  `json:"id"`
@@ -23,6 +24,7 @@ type Entity struct {
 type player struct {
 	entity       Entity
 	x, z         float64
+	running      bool
 	snapshots    chan<- []Entity
 	conversation npc.Conversation
 }
@@ -75,7 +77,7 @@ func (g *Game) Choose(playerID string, option int) (npc.Node, bool, bool) {
 }
 
 // Input sets a direction; its magnitude is limited to one.
-func (g *Game) Input(id string, x, z float64) {
+func (g *Game) Input(id string, x, z float64, running bool) {
 	if math.IsNaN(x) || math.IsNaN(z) || math.IsInf(x, 0) || math.IsInf(z, 0) {
 		return
 	}
@@ -88,6 +90,7 @@ func (g *Game) Input(id string, x, z float64) {
 	defer g.mu.Unlock()
 	if p := g.players[id]; p != nil {
 		p.x, p.z = x, z
+		p.running = running
 	}
 }
 
@@ -97,8 +100,12 @@ func (g *Game) tick() {
 	entities := make([]Entity, 0, len(g.players)+1)
 	entities = append(entities, Entity{ID: npc.ID, Kind: "npc", X: npc.X, Z: npc.Z})
 	for _, p := range g.players {
-		p.entity.X += p.x * Speed * TickInterval.Seconds()
-		p.entity.Z += p.z * Speed * TickInterval.Seconds()
+		speed := Speed
+		if p.running {
+			speed = RunSpeed
+		}
+		p.entity.X += p.x * speed * TickInterval.Seconds()
+		p.entity.Z += p.z * speed * TickInterval.Seconds()
 		entities = append(entities, p.entity)
 	}
 	for _, p := range g.players {

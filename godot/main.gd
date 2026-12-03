@@ -18,6 +18,7 @@ var chunk_nodes := {}
 var entity_nodes := {}
 var player_position := Vector3.ZERO
 var last_input := Vector2.ZERO
+var last_running := false
 var input_sent := false
 var request_timer := 0.0
 var camera_yaw := 0.0
@@ -104,14 +105,21 @@ func _send(message: Dictionary) -> void:
 
 
 func _send_input() -> void:
-	var direction := Vector2.ZERO
+	var local_direction := Vector2.ZERO
+	var running := false
 	if not dialogue_panel.visible:
-		direction.x = float(Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT)) - float(Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT))
-		direction.y = float(Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN)) - float(Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP))
-		direction = direction.limit_length(1.0)
-	if not input_sent or direction != last_input:
-		_send({"t": "input", "x": direction.x, "z": direction.y})
+		local_direction.x = float(Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT)) - float(Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT))
+		local_direction.y = float(Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN)) - float(Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP))
+		local_direction = local_direction.limit_length(1.0)
+		running = Input.is_key_pressed(KEY_SHIFT)
+	var direction := Vector2(
+		cos(camera_yaw) * local_direction.x + sin(camera_yaw) * local_direction.y,
+		-sin(camera_yaw) * local_direction.x + cos(camera_yaw) * local_direction.y
+	)
+	if not input_sent or direction != last_input or running != last_running:
+		_send({"t": "input", "x": direction.x, "z": direction.y, "run": running})
 		last_input = direction
+		last_running = running
 		input_sent = true
 
 
@@ -301,9 +309,11 @@ func _build_scene() -> void:
 	add_child(canvas)
 	var hud := Control.new()
 	hud.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	canvas.add_child(hud)
 	status_label = Label.new()
 	status_label.position = Vector2(20, 18)
+	status_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	status_label.add_theme_font_size_override("font_size", 18)
 	status_label.add_theme_color_override("font_color", Color.WHITE)
 	status_label.add_theme_color_override("font_shadow_color", Color.BLACK)
